@@ -1,38 +1,65 @@
-import { Sparkles } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Sparkles } from 'lucide-react';
 import { useState } from 'react';
 import { api } from '../../api/client';
 import { useCvStore } from '../../store/useCvStore';
 
 export function TailorTab() {
+  const cv = useCvStore((s) => s.cv);
+  const atsReport = useCvStore((s) => s.atsReport);
   const jobDescription = useCvStore((s) => s.jobDescription);
   const setJobDescription = useCvStore((s) => s.setJobDescription);
+  const setCv = useCvStore((s) => s.setCv);
+  const setAtsReport = useCvStore((s) => s.setAtsReport);
   const backendHealth = useCvStore((s) => s.backendHealth);
+
   const [maxProjects, setMaxProjects] = useState(3);
-  const [status, setStatus] = useState<string | null>(null);
+  const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
+  const [status, setStatus] = useState<{ kind: 'ok' | 'info' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
 
   const handleTailor = async () => {
     setLoading(true);
     setStatus(null);
     try {
-      await api.tailor({
+      const res = await api.tailor({
         job_description: jobDescription,
-        selected_repo_ids: [],
+        selected_repo_ids: selectedRepoIds,
         max_projects: maxProjects,
       });
-      setStatus('Tailoring completed.');
+      setCv(res.cv);
+      setAtsReport(res.ats_report);
+      setStatus({ kind: 'ok', text: 'Tailored CV applied and ATS report updated.' });
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : 'Request failed');
+      setStatus({
+        kind: 'info',
+        text: err instanceof Error ? err.message : 'Tailoring backend is not active yet.',
+      });
     } finally {
       setLoading(false);
     }
   };
 
+  const handleBackendScore = async () => {
+    setStatus(null);
+    try {
+      const report = await api.scoreAts(cv, jobDescription);
+      setAtsReport(report);
+      setStatus({ kind: 'ok', text: 'Synced ATS word budget & warnings from Rust backend.' });
+    } catch (err) {
+      setStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Backend offline — showing local score.',
+      });
+    }
+  };
+
+  const hasJd = jobDescription.trim().length > 0;
+
   return (
     <div className="tab-pane">
       <section className="panel-card">
         <div className="panel-head-row">
-          <h3 className="panel-title">Job Description</h3>
+          <h3 className="panel-title">Target Job Description</h3>
           <span className="source-badge">
             {backendHealth
               ? `${backendHealth.llm_provider} · ${backendHealth.llm_model}`
@@ -40,17 +67,18 @@ export function TailorTab() {
           </span>
         </div>
         <p className="panel-hint">
-          Paste the target JD below. Phase 3 will run token pre-filtering, strict JSON-Schema LLM
-          tailoring, and Rust post-validation (word budget, bullet caps, hallucination check).
+          Paste any JD below to see live keyword overlap immediately. When Phase 3 is wired up,{' '}
+          <strong>Tailor CV</strong> runs pre-filtering → strict JSON schema LLM pass → Rust
+          post-validation.
         </p>
         <textarea
           className="field-textarea"
-          rows={11}
-          placeholder="Paste the job description here..."
+          rows={9}
+          placeholder="Paste the job description here (e.g. Rust, C++, Linux, embedded systems, robotics, SQL)..."
           value={jobDescription}
           onChange={(e) => setJobDescription(e.target.value)}
         />
-        <div className="controls-row">
+        <div className="controls-row wrap-row">
           <label className="inline-label">
             Max projects:
             <input
@@ -62,17 +90,97 @@ export function TailorTab() {
               className="field-input field-num"
             />
           </label>
-          <button
-            type="button"
-            className="btn btn-primary"
-            disabled={loading || !jobDescription.trim()}
-            onClick={handleTailor}
-          >
-            <Sparkles size={14} />
-            {loading ? 'Tailoring…' : 'Tailor CV (Phase 3)'}
-          </button>
+          <div className="btn-group">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={handleBackendScore}
+            >
+              Recheck API
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={loading || !hasJd}
+              onClick={handleTailor}
+            >
+              <Sparkles size={14} />
+              {loading ? 'Tailoring…' : 'Tailor CV'}
+            </button>
+          </div>
         </div>
-        {status && <p className="status-note">{status}</p>}
+        {status && (
+          <p className={`status-note status-${status.kind}`}>
+            {status.text}
+          </p>
+        )}
+      </section>
+
+      <section className="panel-card">
+        <div className="panel-head-row">
+          <h3 className="panel-title">Live ATS Snapshot</h3>
+          <span className="count-pill">{Math.round(atsReport.match_percentage)}% match</span>
+        </div>
+        <p className="panel-hint">
+          {hasJd
+            ? 'Client-side preview based on common engineering terms found in your JD.'
+            : 'Paste a job description above to preview matched and missing keywords.'}
+        </p>
+
+        {hasJd && (
+          <div className="kw-groups">
+            <div>
+              <div className="kw-heading kw-ok">
+                <CheckCircle2 size={13} />
+                Matched ({atsReport.matched_keywords.length})
+              </div>
+              <div className="keyword-row">
+                {atsReport.matched_keywords.length === 0 ? (
+                  <span className="panel-hint">No matches yet.</span>
+                ) : (
+                  atsReport.matched_keywords.map((kw) => (
+                    <span key={kw} className="keyword-pill keyword-pill-ok">
+                      {kw}
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div>
+              <div className="kw-heading kw-miss">
+                <AlertCircle size={13} />
+                Missing ({atsReport.missing_keywords.length})
+              </div>
+              <div className="keyword-row">
+                {atsReport.missing_keywords.length === 0 ? (
+                  <span className="panel-hint">All detected keywords covered!</span>
+                ) : (
+                  atsReport.missing_keywords.map((kw) => (
+                    <span key={kw} className="keyword-pill">
+                      {kw}
+                    </span>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="repo-selection-note">
+          <span className="field-label">
+            Selected GitHub repos for tailoring: {selectedRepoIds.length}
+          </span>
+          {selectedRepoIds.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => setSelectedRepoIds([])}
+            >
+              Clear
+            </button>
+          )}
+        </div>
       </section>
     </div>
   );

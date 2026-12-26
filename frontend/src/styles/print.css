@@ -17,6 +17,19 @@
     display: none !important;
   }
 
+  .cv-clickable,
+  .cv-clickable:hover {
+    outline: none !important;
+    background: transparent !important;
+  }
+
+  .sheet-scale-box,
+  .sheet-scale-inner {
+    width: auto !important;
+    height: auto !important;
+    transform: none !important;
+  }
+
   .cv-sheet {
     width: 100% !important;
     min-height: auto !important;

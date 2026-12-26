@@ -9,15 +9,12 @@ interface CvSheetProps {
 const A4_HEIGHT_PX = 1122; // 297mm at 96 DPI
 
 /**
- * Fixed-layout single-column A4 resume template locked 1:1 to Rithik Rathan's uploaded PDF:
- * - Centered serif name + degree tag with shared underline
- * - Contact row + links row + portfolio row + thin horizontal divider
- * - Uppercase bold serif headings in fixed order:
- *   ABOUT ME, CERTIFICATIONS, SKILLS, PROJECTS, EDUCATION,
- *   EXPERIENCE / INTERNSHIPS, LANGUAGES KNOWN (+ optional extra_sections)
+ * Fixed-layout single-column A4 resume template locked 1:1 to Rithik Rathan's uploaded PDF.
+ * Clicking any section jumps directly to that section's editor accordion (non-printing UI affordance).
  */
 export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ cv }, ref) {
   const setOverflow = useCvStore((s) => s.setOverflow);
+  const jumpToSection = useCvStore((s) => s.jumpToSection);
 
   useEffect(() => {
     const el = ref && typeof ref !== 'function' ? ref.current : null;
@@ -43,13 +40,16 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
   const visibleLanguages = cv.languages_known.filter((l) => l.included);
   const visibleExtraSections = cv.extra_sections.filter((s) => s.included);
 
-  // First two links (LinkedIn, Github) sit on line 2; remaining (Portfolio) on line 3.
   const primaryLinks = header.links.slice(0, 2);
   const secondaryLinks = header.links.slice(2);
 
   return (
     <article ref={ref} className="cv-sheet" aria-label="Resume A4 preview">
-      <header className="cv-header">
+      <header
+        className="cv-header cv-clickable"
+        title="Click to edit Header & Links"
+        onClick={() => jumpToSection('header')}
+      >
         <h1 className="cv-name">
           <span className="cv-name-underline">
             <span className="cv-name-main">{header.full_name}</span>
@@ -65,7 +65,11 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
           {header.email && (
             <span>
               Email:{' '}
-              <a href={`mailto:${header.email}`} className="cv-link">
+              <a
+                href={`mailto:${header.email}`}
+                className="cv-link"
+                onClick={(e) => e.stopPropagation()}
+              >
                 {header.email}
               </a>
             </span>
@@ -75,10 +79,16 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
         {primaryLinks.length > 0 && (
           <div className="cv-contact-line">
             {primaryLinks.map((link, idx) => (
-              <span key={link.url}>
+              <span key={`${link.url}-${idx}`}>
                 {idx > 0 && <span className="cv-sep"> | </span>}
                 {link.label}:{' '}
-                <a href={link.url} target="_blank" rel="noreferrer" className="cv-link">
+                <a
+                  href={link.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="cv-link"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   {link.display}
                 </a>
               </span>
@@ -86,10 +96,16 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
           </div>
         )}
 
-        {secondaryLinks.map((link) => (
-          <div key={link.url} className="cv-contact-line">
+        {secondaryLinks.map((link, idx) => (
+          <div key={`${link.url}-${idx}`} className="cv-contact-line">
             {link.label}:{' '}
-            <a href={link.url} target="_blank" rel="noreferrer" className="cv-link">
+            <a
+              href={link.url}
+              target="_blank"
+              rel="noreferrer"
+              className="cv-link"
+              onClick={(e) => e.stopPropagation()}
+            >
               {link.display}
             </a>
           </div>
@@ -99,14 +115,22 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
       <hr className="cv-divider" />
 
       {cv.summary && cv.summary.trim().length > 0 && (
-        <section className="cv-section">
+        <section
+          className="cv-section cv-clickable"
+          title="Click to edit About Me"
+          onClick={() => jumpToSection('summary')}
+        >
           <h2 className="cv-heading">ABOUT ME</h2>
           <p className="cv-summary">{cv.summary}</p>
         </section>
       )}
 
       {visibleCerts.length > 0 && (
-        <section className="cv-section">
+        <section
+          className="cv-section cv-clickable"
+          title="Click to edit Certifications"
+          onClick={() => jumpToSection('certifications')}
+        >
           <h2 className="cv-heading">CERTIFICATIONS</h2>
           <ul className="cv-list">
             {visibleCerts.map((cert) => (
@@ -119,7 +143,11 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
       )}
 
       {visibleSkills.length > 0 && (
-        <section className="cv-section">
+        <section
+          className="cv-section cv-clickable"
+          title="Click to edit Skills"
+          onClick={() => jumpToSection('skills')}
+        >
           <h2 className="cv-heading">SKILLS</h2>
           <ul className="cv-list">
             {visibleSkills.map((group) => (
@@ -132,14 +160,24 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
       )}
 
       {visibleProjects.length > 0 && (
-        <section className="cv-section">
+        <section
+          className="cv-section cv-clickable"
+          title="Click to edit Projects"
+          onClick={() => jumpToSection('projects')}
+        >
           <h2 className="cv-heading">PROJECTS</h2>
           <ul className="cv-list">
             {visibleProjects.map((project) => (
               <li key={project.id} className="cv-list-item">
                 <strong>
                   {project.url ? (
-                    <a href={project.url} target="_blank" rel="noreferrer" className="cv-project-link">
+                    <a
+                      href={project.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="cv-project-link"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       {project.name}
                     </a>
                   ) : (
@@ -166,7 +204,11 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
       )}
 
       {visibleEducation.length > 0 && (
-        <section className="cv-section">
+        <section
+          className="cv-section cv-clickable"
+          title="Click to edit Education"
+          onClick={() => jumpToSection('education')}
+        >
           <h2 className="cv-heading">EDUCATION</h2>
           <ul className="cv-list">
             {visibleEducation.map((edu) => {
@@ -182,6 +224,13 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
                   {edu.location ? ` - ${edu.location}` : ''}
                   {years ? ` ${years}` : ''}
                   {edu.note ? ` ${edu.note}` : ''}
+                  {edu.highlights.length > 0 && (
+                    <ul className="cv-sublist">
+                      {edu.highlights.map((h, idx) => (
+                        <li key={idx}>{h}</li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               );
             })}
@@ -190,7 +239,11 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
       )}
 
       {visibleExperience.length > 0 && (
-        <section className="cv-section">
+        <section
+          className="cv-section cv-clickable"
+          title="Click to edit Experience / Internships"
+          onClick={() => jumpToSection('experience')}
+        >
           <h2 className="cv-heading">EXPERIENCE / INTERNSHIPS</h2>
           <ul className="cv-list">
             {visibleExperience.map((exp) => (
@@ -214,7 +267,11 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
       )}
 
       {visibleLanguages.length > 0 && (
-        <section className="cv-section">
+        <section
+          className="cv-section cv-clickable"
+          title="Click to edit Languages Known"
+          onClick={() => jumpToSection('languages')}
+        >
           <h2 className="cv-heading">LANGUAGES KNOWN</h2>
           <ul className="cv-list cv-list-two-col">
             {visibleLanguages.map((lang) => (
@@ -231,19 +288,40 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
         const visibleItems = section.items.filter((i) => i.included);
         if (visibleItems.length === 0) return null;
         return (
-          <section key={section.id} className="cv-section">
+          <section
+            key={section.id}
+            className="cv-section cv-clickable"
+            title={`Click to edit ${section.heading}`}
+            onClick={() => jumpToSection('extras')}
+          >
             <h2 className="cv-heading">{section.heading}</h2>
             <ul className="cv-list">
               {visibleItems.map((item) => (
                 <li key={item.id} className="cv-list-item">
-                  {item.subtitle ? (
-                    <>
-                      <strong>{item.title}:</strong> {item.subtitle}
-                    </>
+                  {item.url ? (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="cv-project-link"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <strong>{item.title}</strong>
+                    </a>
+                  ) : item.subtitle ? (
+                    <strong>{item.title}:</strong>
                   ) : (
                     item.title
                   )}
+                  {item.subtitle ? ` ${item.subtitle}` : ''}
                   {item.date ? ` (${item.date})` : ''}
+                  {item.details.length > 0 && (
+                    <ul className="cv-sublist">
+                      {item.details.map((d, idx) => (
+                        <li key={idx}>{d}</li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
               ))}
             </ul>

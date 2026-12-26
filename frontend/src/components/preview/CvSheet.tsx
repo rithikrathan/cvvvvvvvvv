@@ -6,15 +6,17 @@ interface CvSheetProps {
   cv: CvDocument;
 }
 
-const A4_HEIGHT_PX = 1122; // 297mm at 96 DPI
+export const A4_HEIGHT_PX = 1122; // 297mm at 96 DPI
 
 /**
  * Fixed-layout single-column A4 resume template locked 1:1 to Rithik Rathan's uploaded PDF.
- * Clicking any section jumps directly to that section's editor accordion (non-printing UI affordance).
+ * - Supports both 1-page strict and multi-page A4 flow with non-printing page-break guides.
+ * - Clicking any section jumps directly to that section's editor accordion.
  */
 export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ cv }, ref) {
   const setOverflow = useCvStore((s) => s.setOverflow);
   const jumpToSection = useCvStore((s) => s.jumpToSection);
+  const sheetHeight = useCvStore((s) => s.sheetHeight);
 
   useEffect(() => {
     const el = ref && typeof ref !== 'function' ? ref.current : null;
@@ -31,6 +33,9 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
     return () => observer.disconnect();
   }, [ref, cv, setOverflow]);
 
+  const pageCount = Math.max(1, Math.ceil((sheetHeight || A4_HEIGHT_PX) / A4_HEIGHT_PX));
+  const pageBreaks = Array.from({ length: Math.max(0, pageCount - 1) }, (_, idx) => idx + 1);
+
   const { header } = cv;
   const visibleCerts = cv.certifications.filter((c) => c.included);
   const visibleSkills = cv.skills.filter((s) => s.included);
@@ -45,6 +50,18 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
 
   return (
     <article ref={ref} className="cv-sheet" aria-label="Resume A4 preview">
+      {/* Non-printing visual page-break guides for multi-page inspection */}
+      {pageBreaks.map((pageNum) => (
+        <div
+          key={pageNum}
+          className="page-break-guide no-print"
+          style={{ top: `${pageNum * A4_HEIGHT_PX}px` }}
+          aria-hidden="true"
+        >
+          <span>Page {pageNum} end · Page {pageNum + 1} starts</span>
+        </div>
+      ))}
+
       <header
         className="cv-header cv-clickable"
         title="Click to edit Header & Links"

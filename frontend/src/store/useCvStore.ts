@@ -15,7 +15,37 @@ import type { ProjectItem } from '../types/ProjectItem';
 import type { SkillGroup } from '../types/SkillGroup';
 import type { SpokenLanguageItem } from '../types/SpokenLanguageItem';
 
-export type WorkbenchTab = 'edit' | 'tailor' | 'base' | 'github' | 'extras';
+export type WorkbenchTab = 'edit' | 'tailor' | 'base' | 'github' | 'extras' | 'settings';
+export type PageMode = 'single' | 'multi';
+export type PreviewZoom = 'fit' | 'actual';
+export type LlmProviderChoice = 'nvidia_nim' | 'gemini' | 'openai_compatible';
+
+export interface UserSettings {
+  llmProvider: LlmProviderChoice;
+  nvidiaApiKey: string;
+  nvidiaBaseUrl: string;
+  nvidiaModel: string;
+  geminiApiKey: string;
+  geminiModel: string;
+  customApiKey: string;
+  customBaseUrl: string;
+  customModel: string;
+  backendUrl: string;
+}
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  llmProvider: 'nvidia_nim',
+  nvidiaApiKey: '',
+  nvidiaBaseUrl: 'https://integrate.api.nvidia.com/v1',
+  nvidiaModel: 'meta/llama-3.3-70b-instruct',
+  geminiApiKey: '',
+  geminiModel: 'gemini-2.5-flash',
+  customApiKey: '',
+  customBaseUrl: 'https://api.openai.com/v1',
+  customModel: 'gpt-4o-mini',
+  backendUrl: 'http://127.0.0.1:3001',
+};
+
 export type EditorSectionId =
   | 'header'
   | 'summary'
@@ -181,6 +211,9 @@ interface CvStore {
   activeTab: WorkbenchTab;
   activeSection: EditorSectionId;
   mobileView: 'edit' | 'preview';
+  pageMode: PageMode;
+  previewZoom: PreviewZoom;
+  settings: UserSettings;
   isOverflowing: boolean;
   sheetHeight: number;
   backendHealth: HealthResponse | null;
@@ -190,6 +223,10 @@ interface CvStore {
   setActiveSection: (section: EditorSectionId) => void;
   jumpToSection: (section: EditorSectionId) => void;
   setMobileView: (view: 'edit' | 'preview') => void;
+  setPageMode: (mode: PageMode) => void;
+  setPreviewZoom: (zoom: PreviewZoom) => void;
+  updateSettings: (patch: Partial<UserSettings>) => void;
+  resetSettings: () => void;
   setJobDescription: (jd: string) => void;
   setOverflow: (height: number, overflowing: boolean) => void;
   setBackendHealth: (health: HealthResponse | null, error?: string | null) => void;
@@ -283,6 +320,9 @@ export const useCvStore = create<CvStore>()(
         activeTab: 'edit',
         activeSection: 'projects',
         mobileView: 'edit',
+        pageMode: 'single',
+        previewZoom: 'fit',
+        settings: DEFAULT_USER_SETTINGS,
         isOverflowing: false,
         sheetHeight: 0,
         backendHealth: null,
@@ -293,6 +333,11 @@ export const useCvStore = create<CvStore>()(
         jumpToSection: (section) =>
           set({ activeTab: 'edit', activeSection: section, mobileView: 'edit' }),
         setMobileView: (mobileView) => set({ mobileView }),
+        setPageMode: (pageMode) => set({ pageMode }),
+        setPreviewZoom: (previewZoom) => set({ previewZoom }),
+        updateSettings: (patch) =>
+          set((state) => ({ settings: { ...state.settings, ...patch } })),
+        resetSettings: () => set({ settings: DEFAULT_USER_SETTINGS }),
         setJobDescription: (jobDescription) =>
           set((state) => ({
             jobDescription,
@@ -655,15 +700,21 @@ export const useCvStore = create<CvStore>()(
       partialize: (state) => ({
         cv: state.cv,
         jobDescription: state.jobDescription,
+        pageMode: state.pageMode,
+        settings: state.settings,
       }),
       merge: (persisted, current) => {
         const p = persisted as Partial<CvStore> | undefined;
         const cv = p?.cv ?? current.cv;
         const jobDescription = p?.jobDescription ?? current.jobDescription;
+        const pageMode = p?.pageMode ?? current.pageMode;
+        const settings = { ...DEFAULT_USER_SETTINGS, ...(p?.settings ?? {}) };
         return {
           ...current,
           cv,
           jobDescription,
+          pageMode,
+          settings,
           atsReport: computeLocalAtsReport(cv, jobDescription),
         };
       },

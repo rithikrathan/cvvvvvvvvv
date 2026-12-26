@@ -7,10 +7,11 @@ import type { HealthResponse } from '../types/HealthResponse';
 import type { TailorRequest } from '../types/TailorRequest';
 import type { TailorResponse } from '../types/TailorResponse';
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:3001';
+const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:3001';
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, {
+async function request<T>(path: string, init?: RequestInit, baseUrl?: string): Promise<T> {
+  const origin = (baseUrl?.trim() || DEFAULT_API_BASE).replace(/\/+$/, '');
+  const res = await fetch(`${origin}${path}`, {
     headers: {
       'Content-Type': 'application/json',
       ...(init?.headers ?? {}),
@@ -33,49 +34,76 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  health: () => request<HealthResponse>('/api/health'),
+  health: (baseUrl?: string) => request<HealthResponse>('/api/health', undefined, baseUrl),
 
-  getBaseCv: () => request<CvDocument | null>('/api/cv'),
+  getBaseCv: (baseUrl?: string) => request<CvDocument | null>('/api/cv', undefined, baseUrl),
 
-  parseCv: (rawText: string) =>
-    request<CvDocument>('/api/cv/parse', {
-      method: 'POST',
-      body: JSON.stringify({ raw_text: rawText }),
-    }),
-
-  listExtras: (heading?: string) =>
-    request<ExtraEntry[]>(
-      heading ? `/api/extras?heading=${encodeURIComponent(heading)}` : '/api/extras'
+  parseCv: (rawText: string, baseUrl?: string) =>
+    request<CvDocument>(
+      '/api/cv/parse',
+      {
+        method: 'POST',
+        body: JSON.stringify({ raw_text: rawText }),
+      },
+      baseUrl
     ),
 
-  createExtra: (payload: CreateExtraRequest) =>
-    request<ExtraEntry>('/api/extras', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  listExtras: (heading?: string, baseUrl?: string) =>
+    request<ExtraEntry[]>(
+      heading ? `/api/extras?heading=${encodeURIComponent(heading)}` : '/api/extras',
+      undefined,
+      baseUrl
+    ),
 
-  deleteExtra: (id: string) =>
-    request<{ deleted: boolean; id: string }>(`/api/extras/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    }),
+  createExtra: (payload: CreateExtraRequest, baseUrl?: string) =>
+    request<ExtraEntry>(
+      '/api/extras',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      baseUrl
+    ),
 
-  listGithubRepos: () => request<CachedGithubRepo[]>('/api/github/repos'),
+  deleteExtra: (id: string, baseUrl?: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/extras/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+      },
+      baseUrl
+    ),
 
-  syncGithub: (username: string, forceRefresh = false) =>
-    request<CachedGithubRepo[]>('/api/github/sync', {
-      method: 'POST',
-      body: JSON.stringify({ username, force_refresh: forceRefresh }),
-    }),
+  listGithubRepos: (baseUrl?: string) =>
+    request<CachedGithubRepo[]>('/api/github/repos', undefined, baseUrl),
 
-  tailor: (payload: TailorRequest) =>
-    request<TailorResponse>('/api/tailor', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  syncGithub: (username: string, forceRefresh = false, baseUrl?: string) =>
+    request<CachedGithubRepo[]>(
+      '/api/github/sync',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, force_refresh: forceRefresh }),
+      },
+      baseUrl
+    ),
 
-  scoreAts: (cv: CvDocument, jobDescription: string) =>
-    request<AtsReport>('/api/ats/score', {
-      method: 'POST',
-      body: JSON.stringify({ cv, job_description: jobDescription }),
-    }),
+  tailor: (payload: TailorRequest, baseUrl?: string) =>
+    request<TailorResponse>(
+      '/api/tailor',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      baseUrl
+    ),
+
+  scoreAts: (cv: CvDocument, jobDescription: string, baseUrl?: string) =>
+    request<AtsReport>(
+      '/api/ats/score',
+      {
+        method: 'POST',
+        body: JSON.stringify({ cv, job_description: jobDescription }),
+      },
+      baseUrl
+    ),
 };

@@ -11,21 +11,53 @@ export function TailorTab() {
   const setCv = useCvStore((s) => s.setCv);
   const setAtsReport = useCvStore((s) => s.setAtsReport);
   const backendHealth = useCvStore((s) => s.backendHealth);
+  const settings = useCvStore((s) => s.settings);
+  const setActiveTab = useCvStore((s) => s.setActiveTab);
 
   const [maxProjects, setMaxProjects] = useState(3);
   const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
   const [status, setStatus] = useState<{ kind: 'ok' | 'info' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
 
+  const activeKey =
+    settings.llmProvider === 'nvidia_nim'
+      ? settings.nvidiaApiKey
+      : settings.llmProvider === 'gemini'
+        ? settings.geminiApiKey
+        : settings.customApiKey;
+  const activeModel =
+    settings.llmProvider === 'nvidia_nim'
+      ? settings.nvidiaModel
+      : settings.llmProvider === 'gemini'
+        ? settings.geminiModel
+        : settings.customModel;
+  const activeBaseUrl =
+    settings.llmProvider === 'nvidia_nim'
+      ? settings.nvidiaBaseUrl
+      : settings.llmProvider === 'openai_compatible'
+        ? settings.customBaseUrl
+        : '';
+
   const handleTailor = async () => {
     setLoading(true);
     setStatus(null);
     try {
-      const res = await api.tailor({
-        job_description: jobDescription,
-        selected_repo_ids: selectedRepoIds,
-        max_projects: maxProjects,
-      });
+      const res = await api.tailor(
+        {
+          job_description: jobDescription,
+          selected_repo_ids: selectedRepoIds,
+          max_projects: maxProjects,
+          llm_override: activeKey.trim()
+            ? {
+                provider: settings.llmProvider,
+                api_key: activeKey.trim(),
+                base_url: activeBaseUrl.trim() || null,
+                model: activeModel.trim() || null,
+              }
+            : null,
+        },
+        settings.backendUrl
+      );
       setCv(res.cv);
       setAtsReport(res.ats_report);
       setStatus({ kind: 'ok', text: 'Tailored CV applied and ATS report updated.' });
@@ -42,7 +74,7 @@ export function TailorTab() {
   const handleBackendScore = async () => {
     setStatus(null);
     try {
-      const report = await api.scoreAts(cv, jobDescription);
+      const report = await api.scoreAts(cv, jobDescription, settings.backendUrl);
       setAtsReport(report);
       setStatus({ kind: 'ok', text: 'Synced ATS word budget & warnings from Rust backend.' });
     } catch (err) {
@@ -60,11 +92,18 @@ export function TailorTab() {
       <section className="panel-card">
         <div className="panel-head-row">
           <h3 className="panel-title">Target Job Description</h3>
-          <span className="source-badge">
-            {backendHealth
-              ? `${backendHealth.llm_provider} · ${backendHealth.llm_model}`
-              : 'NVIDIA NIM / Gemini'}
-          </span>
+          <button
+            type="button"
+            className="source-badge source-badge-btn"
+            onClick={() => setActiveTab('settings')}
+            title="Configure NVIDIA NIM or Gemini API key in Settings"
+          >
+            {activeKey.trim()
+              ? `${settings.llmProvider} · key set`
+              : backendHealth
+                ? `${backendHealth.llm_provider} · server`
+                : 'Set API key →'}
+          </button>
         </div>
         <p className="panel-hint">
           Paste any JD below to see live keyword overlap immediately. When Phase 3 is wired up,{' '}

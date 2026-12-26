@@ -947,45 +947,189 @@ body,
   break-inside: avoid;
 }
 
-/* Mobile Responsive Split Switcher */
+.brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.header-settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-border);
+  background: var(--ui-surface-alt);
+  color: var(--ui-muted);
+  cursor: pointer;
+}
+
+.header-settings-btn.is-active,
+.header-settings-btn:hover {
+  color: var(--ui-accent);
+  border-color: var(--ui-accent);
+  background: #eff6ff;
+}
+
+.inline-icon-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.privacy-callout {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #1e3a8a;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.privacy-callout code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.75);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.segmented-2,
+.segmented-3 {
+  display: grid;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 7px;
+  background: #f1f5f9;
+  border: 1px solid var(--ui-border);
+}
+
+.segmented-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.segmented-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.seg-btn {
+  border: none;
+  border-radius: 5px;
+  padding: 7px 6px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ui-muted);
+  background: transparent;
+  cursor: pointer;
+  min-height: 34px;
+}
+
+.seg-btn.is-active {
+  background: #ffffff;
+  color: var(--ui-text);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.secret-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.field-hint {
+  font-size: 11px;
+  color: var(--ui-muted);
+}
+
+.source-badge-btn {
+  border: 1px solid #cbd5e1;
+  cursor: pointer;
+}
+
+.source-badge-btn:hover {
+  border-color: var(--ui-accent);
+  color: var(--ui-accent);
+}
+
+.ats-metrics-scroll {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+  flex: 1;
+}
+
+.ats-metrics-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.metric-btn {
+  border: 1px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.metric-btn:hover {
+  border-color: rgba(15, 23, 42, 0.16);
+}
+
+.sheet-scroll.is-zoomed {
+  justify-content: flex-start;
+}
+
+/* Visual non-printing page break guide line across A4 sheet */
+.cv-sheet {
+  position: relative;
+}
+
+.page-break-guide {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-top: 2px dashed #dc2626;
+  pointer-events: none;
+  z-index: 5;
+  display: flex;
+  justify-content: center;
+}
+
+.page-break-guide span {
+  transform: translateY(-50%);
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.mobile-bottom-nav {
+  display: none;
+}
+
+/* Mobile-First Responsive Layout */
 @media (max-width: 1024px) {
   .app-shell {
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    height: 100dvh;
     overflow: hidden;
-  }
-
-  .mobile-switch {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 6px;
-    padding: 8px 12px;
-    background: var(--ui-surface);
-    border-bottom: 1px solid var(--ui-border);
-    flex-shrink: 0;
-  }
-
-  .mobile-switch-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    padding: 8px 10px;
-    border-radius: 7px;
-    border: 1px solid var(--ui-border);
-    background: var(--ui-surface-alt);
-    color: var(--ui-muted);
-    font-family: var(--font-ui);
-    font-size: 12.5px;
-    font-weight: 600;
-    cursor: pointer;
-  }
-
-  .mobile-switch-btn.is-active {
-    background: var(--ui-accent);
-    border-color: var(--ui-accent);
-    color: #ffffff;
   }
 
   .workbench,
@@ -995,11 +1139,116 @@ body,
     border-right: none;
   }
 
+  .workbench-header {
+    padding: 10px 14px 8px;
+  }
+
+  .tab-nav {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 0 6px;
+    gap: 2px;
+  }
+
+  .tab-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab-btn {
+    flex: 0 0 auto;
+    flex-direction: row;
+    gap: 5px;
+    padding: 10px 12px;
+    font-size: 12px;
+    white-space: nowrap;
+    min-height: 42px;
+  }
+
+  .workbench-body {
+    padding: 12px 12px 18px;
+  }
+
+  .ats-bar {
+    padding: 8px 10px;
+  }
+
+  .ats-bar-top {
+    flex-wrap: nowrap;
+    gap: 8px;
+  }
+
+  .ats-actions {
+    flex-shrink: 0;
+    gap: 4px;
+  }
+
+  .sheet-scroll {
+    padding: 12px 10px 20px;
+  }
+
   .app-shell.mobile-edit .preview-stage {
     display: none;
   }
 
   .app-shell.mobile-preview .workbench {
     display: none;
+  }
+
+  .mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    background: var(--ui-surface);
+    border-top: 1px solid var(--ui-border);
+    padding: 4px 4px max(6px, env(safe-area-inset-bottom));
+    flex-shrink: 0;
+    z-index: 30;
+  }
+
+  .m-nav-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    border: none;
+    background: transparent;
+    color: var(--ui-muted);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 6px 4px;
+    min-height: 48px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+
+  .m-nav-btn.is-active {
+    color: var(--ui-accent);
+    background: #eff6ff;
+    font-weight: 600;
+  }
+}
+
+@media (max-width: 640px) {
+  .grid-2,
+  .lang-edit-row {
+    grid-template-columns: 1fr;
+  }
+
+  .grid-span-2 {
+    grid-column: auto;
+  }
+
+  .field-input,
+  .field-textarea,
+  .field-sm {
+    font-size: 15px;
+    min-height: 40px;
+    padding: 8px 10px;
+  }
+
+  .utility-bar {
+    flex-wrap: wrap;
   }
 }

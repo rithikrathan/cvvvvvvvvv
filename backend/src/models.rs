@@ -231,12 +231,25 @@ pub struct GithubSyncRequest {
     pub force_refresh: Option<bool>,
 }
 
+/// Optional per-request LLM override supplied by an end-user from the Settings page
+/// (so others can bring their own NVIDIA NIM / Gemini API key without editing server `.env`).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct LlmOverride {
+    /// "nvidia_nim" | "gemini" | "openai_compatible"
+    pub provider: String,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub model: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct TailorRequest {
     pub job_description: String,
     pub selected_repo_ids: Vec<String>,
     pub max_projects: Option<usize>,
+    pub llm_override: Option<LlmOverride>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

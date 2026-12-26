@@ -13,7 +13,8 @@
     print-color-adjust: exact;
   }
 
-  .no-print {
+  .no-print,
+  .page-break-guide {
     display: none !important;
   }
 
@@ -38,6 +39,22 @@
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
+  }
+
+  /* Clean multi-page pagination rules so headings/entries never split awkwardly */
+  .cv-heading {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .cv-list-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .cv-summary {
+    orphans: 2;
+    widows: 2;
   }
 
   .cv-sheet a {

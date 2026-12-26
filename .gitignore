@@ -13,8 +13,10 @@ dist
 dist-ssr
 *.local
 
-# Rust / Backend
+# Rust / Backend / Tauri
 backend/target
+src-tauri/target
+src-tauri/gen
 *.db
 *.db-shm
 *.db-wal

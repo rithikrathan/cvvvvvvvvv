@@ -1,6 +1,10 @@
+import { Columns2, Pencil, Scissors, Sparkles } from 'lucide-react';
 import { forwardRef, useEffect } from 'react';
 import { useCvStore } from '../../store/useCvStore';
 import type { CvDocument } from '../../types/CvDocument';
+import type { CvNode } from '../../types/CvNode';
+import type { CvSection } from '../../types/CvSection';
+import { renderInlineMarkdown } from '../../utils/inlineMarkdown';
 
 interface CvSheetProps {
   cv: CvDocument;
@@ -8,15 +12,143 @@ interface CvSheetProps {
 
 export const A4_HEIGHT_PX = 1122; // 297mm at 96 DPI
 
+function renderNode(node: CvNode, section: CvSection, depth: number) {
+  if (!node.included) return null;
+
+  const isEdu = section.kind === 'education' || node.kind === 'education';
+  const isExp = section.kind === 'experience' || node.kind === 'role';
+  const isProj = section.kind === 'projects' || node.kind === 'project';
+  const isLang = section.kind === 'languages' || node.kind === 'language';
+  const isCertOrSkill =
+    section.kind === 'certifications' ||
+    section.kind === 'skills' ||
+    node.kind === 'cert' ||
+    node.kind === 'group';
+
+  const years =
+    node.meta.start_date && node.meta.end_date
+      ? `(${node.meta.start_date} - ${node.meta.end_date})`
+      : node.meta.start_date
+        ? `(${node.meta.start_date})`
+        : node.meta.end_date
+          ? `(${node.meta.end_date})`
+          : '';
+
+  const visibleChildren = node.children.filter((c) => c.included);
+
+  return (
+    <li key={node.id} className="cv-list-item">
+      {isProj && (
+        <>
+          {node.label && (
+            <strong>
+              {node.meta.url ? (
+                <a
+                  href={node.meta.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="cv-project-link"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {renderInlineMarkdown(node.label)}
+                </a>
+              ) : (
+                renderInlineMarkdown(node.label)
+              )}
+            </strong>
+          )}
+          {node.meta.tag && <strong> ({node.meta.tag})</strong>}
+          {node.label && node.text ? ' – ' : null}
+          {node.text && <span>{renderInlineMarkdown(node.text)}</span>}
+          {node.meta.tech_stack.length > 0 && (
+            <span> ({node.meta.tech_stack.join(', ')})</span>
+          )}
+        </>
+      )}
+
+      {isEdu && !isProj && (
+        <>
+          {node.label && <span>{renderInlineMarkdown(node.label)}</span>}
+          {node.label && node.text ? ' — ' : null}
+          {node.text && <span>{renderInlineMarkdown(node.text)}</span>}
+          {node.meta.location ? ` - ${node.meta.location}` : ''}
+          {years ? ` ${years}` : ''}
+          {node.meta.note ? ` ${node.meta.note}` : ''}
+        </>
+      )}
+
+      {isExp && !isProj && !isEdu && (
+        <>
+          {node.label && <span>{renderInlineMarkdown(node.label)}</span>}
+          {node.label && node.text ? ' at ' : null}
+          {node.text && <span>{renderInlineMarkdown(node.text)}</span>}
+          {node.meta.location ? ` - ${node.meta.location}` : ''}
+          {years ? ` ${years}` : ''}
+        </>
+      )}
+
+      {isLang && !isProj && !isEdu && !isExp && (
+        <>
+          {node.label && <span>{renderInlineMarkdown(node.label)}</span>}
+          {node.meta.proficiency ? ` (${node.meta.proficiency})` : ''}
+          {node.text ? ` ${renderInlineMarkdown(node.text)}` : ''}
+        </>
+      )}
+
+      {isCertOrSkill && !isProj && !isEdu && !isExp && !isLang && (
+        <>
+          {node.label && <strong>{renderInlineMarkdown(node.label)}: </strong>}
+          {node.text && <span>{renderInlineMarkdown(node.text)}</span>}
+        </>
+      )}
+
+      {!isProj && !isEdu && !isExp && !isLang && !isCertOrSkill && (
+        <>
+          {node.label && (
+            <strong>
+              {node.meta.url ? (
+                <a
+                  href={node.meta.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="cv-project-link"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {renderInlineMarkdown(node.label)}
+                </a>
+              ) : (
+                renderInlineMarkdown(node.label)
+              )}
+              {node.text ? ': ' : ''}
+            </strong>
+          )}
+          {node.text && <span>{renderInlineMarkdown(node.text)}</span>}
+          {node.meta.tag ? ` (${node.meta.tag})` : ''}
+          {years ? ` ${years}` : ''}
+        </>
+      )}
+
+      {visibleChildren.length > 0 && depth < 3 && (
+        <ul className={depth === 0 ? 'cv-sublist' : 'cv-sublist cv-sublist-nested'}>
+          {visibleChildren.map((child) => renderNode(child, section, depth + 1))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
 /**
- * Fixed-layout single-column A4 resume template locked 1:1 to Rithik Rathan's uploaded PDF.
- * - Supports both 1-page strict and multi-page A4 flow with non-printing page-break guides.
- * - Clicking any section jumps directly to that section's editor accordion.
+ * Recursive fixed-layout A4 resume template with Preview-tab floating section AI toolbar.
+ * Tapping any section selects it and exposes: ✨ AI, Edit, 1/2 Col fold, and Page Break.
  */
 export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ cv }, ref) {
   const setOverflow = useCvStore((s) => s.setOverflow);
-  const jumpToSection = useCvStore((s) => s.jumpToSection);
   const sheetHeight = useCvStore((s) => s.sheetHeight);
+  const selectedId = useCvStore((s) => s.selectedPreviewSectionId);
+  const setSelectedId = useCvStore((s) => s.setSelectedPreviewSectionId);
+  const jumpToSection = useCvStore((s) => s.jumpToSection);
+  const openAiDrawer = useCvStore((s) => s.openAiDrawer);
+  const updateSectionLayout = useCvStore((s) => s.updateSectionLayout);
 
   useEffect(() => {
     const el = ref && typeof ref !== 'function' ? ref.current : null;
@@ -37,20 +169,18 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
   const pageBreaks = Array.from({ length: Math.max(0, pageCount - 1) }, (_, idx) => idx + 1);
 
   const { header } = cv;
-  const visibleCerts = cv.certifications.filter((c) => c.included);
-  const visibleSkills = cv.skills.filter((s) => s.included);
-  const visibleProjects = cv.projects.filter((p) => p.included);
-  const visibleEducation = cv.education.filter((e) => e.included);
-  const visibleExperience = cv.experience.filter((e) => e.included);
-  const visibleLanguages = cv.languages_known.filter((l) => l.included);
-  const visibleExtraSections = cv.extra_sections.filter((s) => s.included);
-
   const primaryLinks = header.links.slice(0, 2);
   const secondaryLinks = header.links.slice(2);
 
   return (
-    <article ref={ref} className="cv-sheet" aria-label="Resume A4 preview">
-      {/* Non-printing visual page-break guides for multi-page inspection */}
+    <article
+      ref={ref}
+      className="cv-sheet"
+      aria-label="Resume A4 preview"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) setSelectedId(null);
+      }}
+    >
       {pageBreaks.map((pageNum) => (
         <div
           key={pageNum}
@@ -62,11 +192,28 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
         </div>
       ))}
 
+      {/* HEADER (Manually editable; locked from AI) */}
       <header
-        className="cv-header cv-clickable"
-        title="Click to edit Header & Links"
-        onClick={() => jumpToSection('header')}
+        className={`cv-header cv-clickable ${selectedId === 'header' ? 'is-selected' : ''}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelectedId(selectedId === 'header' ? null : 'header');
+        }}
       >
+        {selectedId === 'header' && (
+          <div className="section-float-bar no-print" onClick={(e) => e.stopPropagation()}>
+            <span className="float-label">Header (locked from AI)</span>
+            <button
+              type="button"
+              className="float-btn float-btn-primary"
+              onClick={() => jumpToSection('header')}
+            >
+              <Pencil size={12} />
+              Edit Contact
+            </button>
+          </div>
+        )}
+
         <h1 className="cv-name">
           <span className="cv-name-underline">
             <span className="cv-name-main">{header.full_name}</span>
@@ -90,6 +237,12 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
                 {header.email}
               </a>
             </span>
+          )}
+          {header.location && (
+            <>
+              {(header.phone || header.email) && <span className="cv-sep"> | </span>}
+              <span>{header.location}</span>
+            </>
           )}
         </div>
 
@@ -131,220 +284,99 @@ export const CvSheet = forwardRef<HTMLElement, CvSheetProps>(function CvSheet({ 
 
       <hr className="cv-divider" />
 
-      {cv.summary && cv.summary.trim().length > 0 && (
-        <section
-          className="cv-section cv-clickable"
-          title="Click to edit About Me"
-          onClick={() => jumpToSection('summary')}
-        >
-          <h2 className="cv-heading">ABOUT ME</h2>
-          <p className="cv-summary">{cv.summary}</p>
-        </section>
-      )}
+      {/* UNIFIED RECURSIVE SECTIONS */}
+      {cv.sections
+        .filter((s) => s.included)
+        .map((section) => {
+          const visibleNodes = section.nodes.filter((n) => n.included);
+          const isSelected = selectedId === section.id;
+          const isTwoCol =
+            section.layout.columns >= 2 || section.layout.display === 'two_column_list';
+          const isParagraph = section.layout.display === 'paragraph';
 
-      {visibleCerts.length > 0 && (
-        <section
-          className="cv-section cv-clickable"
-          title="Click to edit Certifications"
-          onClick={() => jumpToSection('certifications')}
-        >
-          <h2 className="cv-heading">CERTIFICATIONS</h2>
-          <ul className="cv-list">
-            {visibleCerts.map((cert) => (
-              <li key={cert.id} className="cv-list-item">
-                <strong>{cert.issuer}:</strong> {cert.items.join(', ')}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+          return (
+            <section
+              key={section.id}
+              className={`cv-section cv-clickable ${
+                section.layout.page_break_before ? 'cv-page-break-before' : ''
+              } ${isSelected ? 'is-selected' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedId(isSelected ? null : section.id);
+              }}
+            >
+              {section.layout.page_break_before && (
+                <div className="manual-break-banner no-print" aria-hidden="true">
+                  <span>Manual Page Break Before {section.heading}</span>
+                </div>
+              )}
 
-      {visibleSkills.length > 0 && (
-        <section
-          className="cv-section cv-clickable"
-          title="Click to edit Skills"
-          onClick={() => jumpToSection('skills')}
-        >
-          <h2 className="cv-heading">SKILLS</h2>
-          <ul className="cv-list">
-            {visibleSkills.map((group) => (
-              <li key={group.id} className="cv-list-item">
-                <strong>{group.category}:</strong> {group.items.join(', ')}.
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+              {isSelected && (
+                <div className="section-float-bar no-print" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="float-btn float-btn-ai"
+                    onClick={() => openAiDrawer('section', section.id)}
+                  >
+                    <Sparkles size={12} />
+                    AI Edit
+                  </button>
+                  <button
+                    type="button"
+                    className="float-btn"
+                    onClick={() => jumpToSection(section.id)}
+                  >
+                    <Pencil size={12} />
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    className={`float-btn ${isTwoCol ? 'float-btn-on' : ''}`}
+                    onClick={() =>
+                      updateSectionLayout(section.id, {
+                        columns: isTwoCol ? 1 : 2,
+                        display: isTwoCol ? 'bullet_list' : 'two_column_list',
+                      })
+                    }
+                    title="Fold list into 2 balanced columns"
+                  >
+                    <Columns2 size={12} />
+                    {isTwoCol ? '2 Col' : '1 Col'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`float-btn ${section.layout.page_break_before ? 'float-btn-on' : ''}`}
+                    onClick={() =>
+                      updateSectionLayout(section.id, {
+                        page_break_before: !section.layout.page_break_before,
+                      })
+                    }
+                    title="Toggle manual page break before section"
+                  >
+                    <Scissors size={12} />
+                    Break
+                  </button>
+                </div>
+              )}
 
-      {visibleProjects.length > 0 && (
-        <section
-          className="cv-section cv-clickable"
-          title="Click to edit Projects"
-          onClick={() => jumpToSection('projects')}
-        >
-          <h2 className="cv-heading">PROJECTS</h2>
-          <ul className="cv-list">
-            {visibleProjects.map((project) => (
-              <li key={project.id} className="cv-list-item">
-                <strong>
-                  {project.url ? (
-                    <a
-                      href={project.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="cv-project-link"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      {project.name}
-                    </a>
-                  ) : (
-                    project.name
-                  )}
-                </strong>
-                {project.tag ? <strong> ({project.tag})</strong> : null}
-                {' – '}
-                <span>{project.description}</span>
-                {project.tech_stack.length > 0 && (
-                  <span> ({project.tech_stack.join(', ')})</span>
-                )}
-                {project.bullets.length > 0 && (
-                  <ul className="cv-sublist">
-                    {project.bullets.map((bullet, idx) => (
-                      <li key={idx}>{bullet}</li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
+              <h2 className="cv-heading">{section.heading}</h2>
 
-      {visibleEducation.length > 0 && (
-        <section
-          className="cv-section cv-clickable"
-          title="Click to edit Education"
-          onClick={() => jumpToSection('education')}
-        >
-          <h2 className="cv-heading">EDUCATION</h2>
-          <ul className="cv-list">
-            {visibleEducation.map((edu) => {
-              const years =
-                edu.start_date && edu.end_date
-                  ? `(${edu.start_date} - ${edu.end_date})`
-                  : edu.end_date
-                    ? `(${edu.end_date})`
-                    : '';
-              return (
-                <li key={edu.id} className="cv-list-item">
-                  {edu.institution} — {edu.degree}
-                  {edu.location ? ` - ${edu.location}` : ''}
-                  {years ? ` ${years}` : ''}
-                  {edu.note ? ` ${edu.note}` : ''}
-                  {edu.highlights.length > 0 && (
-                    <ul className="cv-sublist">
-                      {edu.highlights.map((h, idx) => (
-                        <li key={idx}>{h}</li>
-                      ))}
-                    </ul>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      )}
-
-      {visibleExperience.length > 0 && (
-        <section
-          className="cv-section cv-clickable"
-          title="Click to edit Experience / Internships"
-          onClick={() => jumpToSection('experience')}
-        >
-          <h2 className="cv-heading">EXPERIENCE / INTERNSHIPS</h2>
-          <ul className="cv-list">
-            {visibleExperience.map((exp) => (
-              <li key={exp.id} className="cv-list-item">
-                {exp.role} at {exp.company}
-                {exp.location ? ` - ${exp.location}` : ''}
-                {exp.start_date || exp.end_date
-                  ? ` (${[exp.start_date, exp.end_date ?? 'Present'].filter(Boolean).join(' - ')})`
-                  : ''}
-                {exp.bullets.length > 0 && (
-                  <ul className="cv-sublist">
-                    {exp.bullets.map((bullet, idx) => (
-                      <li key={idx}>{bullet}</li>
-                    ))}
-                  </ul>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {visibleLanguages.length > 0 && (
-        <section
-          className="cv-section cv-clickable"
-          title="Click to edit Languages Known"
-          onClick={() => jumpToSection('languages')}
-        >
-          <h2 className="cv-heading">LANGUAGES KNOWN</h2>
-          <ul className="cv-list cv-list-two-col">
-            {visibleLanguages.map((lang) => (
-              <li key={lang.id} className="cv-list-item">
-                {lang.name}
-                {lang.proficiency ? ` (${lang.proficiency})` : ''}
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {visibleExtraSections.map((section) => {
-        const visibleItems = section.items.filter((i) => i.included);
-        if (visibleItems.length === 0) return null;
-        return (
-          <section
-            key={section.id}
-            className="cv-section cv-clickable"
-            title={`Click to edit ${section.heading}`}
-            onClick={() => jumpToSection('extras')}
-          >
-            <h2 className="cv-heading">{section.heading}</h2>
-            <ul className="cv-list">
-              {visibleItems.map((item) => (
-                <li key={item.id} className="cv-list-item">
-                  {item.url ? (
-                    <a
-                      href={item.url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="cv-project-link"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <strong>{item.title}</strong>
-                    </a>
-                  ) : item.subtitle ? (
-                    <strong>{item.title}:</strong>
-                  ) : (
-                    item.title
-                  )}
-                  {item.subtitle ? ` ${item.subtitle}` : ''}
-                  {item.date ? ` (${item.date})` : ''}
-                  {item.details.length > 0 && (
-                    <ul className="cv-sublist">
-                      {item.details.map((d, idx) => (
-                        <li key={idx}>{d}</li>
-                      ))}
-                    </ul>
-                  )}
-                </li>
-              ))}
-            </ul>
-          </section>
-        );
-      })}
+              {isParagraph ? (
+                visibleNodes.map((n) => (
+                  <p key={n.id} className="cv-summary">
+                    {renderInlineMarkdown(n.text)}
+                  </p>
+                ))
+              ) : visibleNodes.length > 0 ? (
+                <ul className={`cv-list ${isTwoCol ? 'cv-list-two-col' : ''}`}>
+                  {visibleNodes.map((node) => renderNode(node, section, 0))}
+                </ul>
+              ) : (
+                <p className="cv-empty-hint no-print">Empty section — click to add entries or ask AI.</p>
+              )}
+            </section>
+          );
+        })}
     </article>
   );
 });

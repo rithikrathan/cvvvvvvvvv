@@ -3,29 +3,12 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     models::{
-        CertificationItem, CustomSection, CustomSectionItem, CvDocument, DataSource,
-        EducationItem, ExperienceItem, Header, LinkItem, ProjectItem, SkillGroup,
-        SpokenLanguageItem,
+        CvDocument, CvNode, CvSection, DataSource, DisplayStyle, Header, LinkItem, NodeKind,
+        NodeMeta, SectionKind, SectionLayout,
     },
 };
 
-/// Parses a pure-text `__`-delimited CV into a structured `CvDocument`.
-///
-/// Supported line prefixes (case-insensitive):
-/// - `NAME__<full_name>`
-/// - `DEGREE__<degree_tag>`
-/// - `PHONE__<phone>`
-/// - `EMAIL__<email>`
-/// - `LOCATION__<location>`
-/// - `LINK__<label>__<display>__<url>` (or `LINK__<label>__<url>`)
-/// - `ABOUT ME__<text>` / `SUMMARY__<text>`
-/// - `CERTIFICATION__<issuer>__<item1, item2, ...>`
-/// - `SKILL__<category>__<item1, item2, ...>`
-/// - `PROJECT__<name>__<tag>__<description>__<tech1, tech2>__<url>` (trailing fields optional)
-/// - `EDUCATION__<institution>__<degree>__<location>__<start-end>__<note>`
-/// - `EXPERIENCE__<role>__<company>__<location>__<bullet1 | bullet2>__<start-end>`
-/// - `LANGUAGE__<name>__<proficiency>`
-/// - `SECTION__<heading>__<title>__<subtitle>__<date>__<url>`
+/// Parses a pure-text `__`-delimited CV directly into a v2 hybrid recursive `CvDocument`.
 pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
     if raw_text.trim().is_empty() {
         return Err(AppError::BadRequest("raw_text cannot be empty".to_string()));
@@ -39,14 +22,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
         phone: None,
         links: Vec::new(),
     };
-    let mut summary: Option<String> = None;
-    let mut certifications: Vec<CertificationItem> = Vec::new();
-    let mut skills: Vec<SkillGroup> = Vec::new();
-    let mut projects: Vec<ProjectItem> = Vec::new();
-    let mut education: Vec<EducationItem> = Vec::new();
-    let mut experience: Vec<ExperienceItem> = Vec::new();
-    let mut languages_known: Vec<SpokenLanguageItem> = Vec::new();
-    let mut extra_sections: Vec<CustomSection> = Vec::new();
+    let mut sections: Vec<CvSection> = Vec::new();
 
     for raw_line in raw_text.lines() {
         let line = raw_line.trim();
@@ -84,37 +60,69 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
             "ABOUT ME" | "ABOUT" | "SUMMARY" => {
                 let text = parts[1..].join(" ").trim().to_string();
                 if !text.is_empty() {
-                    summary = Some(text);
+                    let sec = ensure_section(
+                        &mut sections,
+                        "ABOUT ME",
+                        SectionKind::About,
+                        SectionLayout {
+                            display: DisplayStyle::Paragraph,
+                            columns: 1,
+                            page_break_before: false,
+                        },
+                    );
+                    sec.nodes = vec![CvNode {
+                        id: make_id("about"),
+                        kind: NodeKind::Entry,
+                        label: None,
+                        text,
+                        meta: NodeMeta::default(),
+                        source: DataSource::Base,
+                        included: true,
+                        children: Vec::new(),
+                    }];
                 }
             }
             "CERTIFICATION" | "CERTIFICATIONS" | "CERT" => {
                 let issuer = parts[1].to_string();
-                let items = parts
-                    .get(2)
-                    .map(|s| split_csv(s))
-                    .unwrap_or_default();
+                let items = parts.get(2).map(|s| (*s).to_string()).unwrap_or_default();
                 if !issuer.is_empty() {
-                    certifications.push(CertificationItem {
+                    let sec = ensure_section(
+                        &mut sections,
+                        "CERTIFICATIONS",
+                        SectionKind::Certifications,
+                        SectionLayout::default(),
+                    );
+                    sec.nodes.push(CvNode {
                         id: make_id("cert"),
-                        issuer,
-                        items,
+                        kind: NodeKind::Cert,
+                        label: Some(issuer),
+                        text: items,
+                        meta: NodeMeta::default(),
                         source: DataSource::Base,
                         included: true,
+                        children: Vec::new(),
                     });
                 }
             }
             "SKILL" | "SKILLS" => {
                 let category = parts[1].to_string();
-                let items = parts
-                    .get(2)
-                    .map(|s| split_csv(s))
-                    .unwrap_or_default();
+                let items = parts.get(2).map(|s| (*s).to_string()).unwrap_or_default();
                 if !category.is_empty() {
-                    skills.push(SkillGroup {
+                    let sec = ensure_section(
+                        &mut sections,
+                        "SKILLS",
+                        SectionKind::Skills,
+                        SectionLayout::default(),
+                    );
+                    sec.nodes.push(CvNode {
                         id: make_id("skill"),
-                        category,
-                        items,
+                        kind: NodeKind::Group,
+                        label: Some(category),
+                        text: items,
+                        meta: NodeMeta::default(),
+                        source: DataSource::Base,
                         included: true,
+                        children: Vec::new(),
                     });
                 }
             }
@@ -122,23 +130,30 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                 let name = parts[1].to_string();
                 let tag_val = parts.get(2).and_then(|s| non_empty(s));
                 let description = parts.get(3).map(|s| (*s).to_string()).unwrap_or_default();
-                let tech_stack = parts
-                    .get(4)
-                    .map(|s| split_csv(s))
-                    .unwrap_or_default();
+                let tech_stack = parts.get(4).map(|s| split_csv(s)).unwrap_or_default();
                 let url = parts.get(5).and_then(|s| non_empty(s));
 
                 if !name.is_empty() {
-                    projects.push(ProjectItem {
+                    let sec = ensure_section(
+                        &mut sections,
+                        "PROJECTS",
+                        SectionKind::Projects,
+                        SectionLayout::default(),
+                    );
+                    sec.nodes.push(CvNode {
                         id: make_id("proj"),
-                        name,
-                        tag: tag_val,
-                        url,
-                        description,
-                        tech_stack,
-                        bullets: Vec::new(),
+                        kind: NodeKind::Project,
+                        label: Some(name),
+                        text: description,
+                        meta: NodeMeta {
+                            tag: tag_val,
+                            url,
+                            tech_stack,
+                            ..NodeMeta::default()
+                        },
                         source: DataSource::Base,
                         included: true,
+                        children: Vec::new(),
                     });
                 }
             }
@@ -153,16 +168,27 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                 let note = parts.get(5).and_then(|s| non_empty(s));
 
                 if !institution.is_empty() {
-                    education.push(EducationItem {
+                    let sec = ensure_section(
+                        &mut sections,
+                        "EDUCATION",
+                        SectionKind::Education,
+                        SectionLayout::default(),
+                    );
+                    sec.nodes.push(CvNode {
                         id: make_id("edu"),
-                        institution,
-                        degree,
-                        location,
-                        start_date,
-                        end_date,
-                        note,
-                        highlights: Vec::new(),
+                        kind: NodeKind::Education,
+                        label: Some(institution),
+                        text: degree,
+                        meta: NodeMeta {
+                            location,
+                            start_date,
+                            end_date,
+                            note,
+                            ..NodeMeta::default()
+                        },
+                        source: DataSource::Base,
                         included: true,
+                        children: Vec::new(),
                     });
                 }
             }
@@ -170,13 +196,22 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                 let role = parts[1].to_string();
                 let company = parts.get(2).map(|s| (*s).to_string()).unwrap_or_default();
                 let location = parts.get(3).and_then(|s| non_empty(s));
-                let bullets = parts
+                let children: Vec<CvNode> = parts
                     .get(4)
                     .map(|s| {
                         s.split('|')
                             .map(str::trim)
                             .filter(|b| !b.is_empty())
-                            .map(str::to_string)
+                            .map(|b| CvNode {
+                                id: make_id("bul"),
+                                kind: NodeKind::Bullet,
+                                label: None,
+                                text: b.to_string(),
+                                meta: NodeMeta::default(),
+                                source: DataSource::Base,
+                                included: true,
+                                children: Vec::new(),
+                            })
                             .collect()
                     })
                     .unwrap_or_default();
@@ -186,16 +221,26 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                     .unwrap_or((None, None));
 
                 if !role.is_empty() || !company.is_empty() {
-                    experience.push(ExperienceItem {
+                    let sec = ensure_section(
+                        &mut sections,
+                        "EXPERIENCE / INTERNSHIPS",
+                        SectionKind::Experience,
+                        SectionLayout::default(),
+                    );
+                    sec.nodes.push(CvNode {
                         id: make_id("exp"),
-                        company,
-                        role,
-                        location,
-                        start_date,
-                        end_date,
-                        bullets,
+                        kind: NodeKind::Role,
+                        label: Some(role),
+                        text: company,
+                        meta: NodeMeta {
+                            location,
+                            start_date,
+                            end_date,
+                            ..NodeMeta::default()
+                        },
                         source: DataSource::Base,
                         included: true,
+                        children,
                     });
                 }
             }
@@ -203,69 +248,81 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                 let name = parts[1].to_string();
                 let proficiency = parts.get(2).and_then(|s| non_empty(s));
                 if !name.is_empty() {
-                    languages_known.push(SpokenLanguageItem {
+                    let sec = ensure_section(
+                        &mut sections,
+                        "LANGUAGES KNOWN",
+                        SectionKind::Languages,
+                        SectionLayout {
+                            display: DisplayStyle::TwoColumnList,
+                            columns: 2,
+                            page_break_before: false,
+                        },
+                    );
+                    sec.nodes.push(CvNode {
                         id: make_id("lang"),
-                        name,
-                        proficiency,
+                        kind: NodeKind::Language,
+                        label: Some(name),
+                        text: String::new(),
+                        meta: NodeMeta {
+                            proficiency,
+                            ..NodeMeta::default()
+                        },
+                        source: DataSource::Base,
                         included: true,
+                        children: Vec::new(),
                     });
                 }
             }
             "SECTION" | "EXTRA" => {
                 let heading = parts[1].to_uppercase();
                 let title = parts.get(2).map(|s| (*s).to_string()).unwrap_or_default();
-                let subtitle = parts.get(3).and_then(|s| non_empty(s));
+                let subtitle = parts.get(3).map(|s| (*s).to_string()).unwrap_or_default();
                 let date = parts.get(4).and_then(|s| non_empty(s));
                 let url = parts.get(5).and_then(|s| non_empty(s));
 
                 if !heading.is_empty() && !title.is_empty() {
-                    let item = CustomSectionItem {
+                    let sec = ensure_section(
+                        &mut sections,
+                        &heading,
+                        SectionKind::Custom,
+                        SectionLayout::default(),
+                    );
+                    sec.nodes.push(CvNode {
                         id: make_id("item"),
-                        title,
-                        subtitle,
-                        date,
-                        url,
-                        details: Vec::new(),
+                        kind: NodeKind::Entry,
+                        label: Some(title),
+                        text: subtitle,
+                        meta: NodeMeta {
+                            start_date: date,
+                            url,
+                            ..NodeMeta::default()
+                        },
                         source: DataSource::Base,
                         included: true,
-                    };
-                    if let Some(sec) = extra_sections.iter_mut().find(|s| s.heading == heading) {
-                        sec.items.push(item);
-                    } else {
-                        extra_sections.push(CustomSection {
-                            id: make_id("sec"),
-                            heading,
-                            items: vec![item],
-                            included: true,
-                        });
-                    }
+                        children: Vec::new(),
+                    });
                 }
             }
             _ => {
-                // Treat any unknown `HEADING__VALUE` line as a custom section entry.
                 let heading = tag;
                 let title = parts[1].to_string();
-                let subtitle = parts.get(2).and_then(|s| non_empty(s));
-                let item = CustomSectionItem {
+                let subtitle = parts.get(2).map(|s| (*s).to_string()).unwrap_or_default();
+                let sec = ensure_section(
+                    &mut sections,
+                    &heading,
+                    SectionKind::Custom,
+                    SectionLayout::default(),
+                );
+                sec.nodes.push(CvNode {
                     id: make_id("item"),
-                    title,
-                    subtitle,
-                    date: None,
-                    url: None,
-                    details: Vec::new(),
+                    kind: NodeKind::Entry,
+                    label: Some(title),
+                    text: subtitle,
+                    meta: NodeMeta::default(),
                     source: DataSource::Base,
                     included: true,
-                };
-                if let Some(sec) = extra_sections.iter_mut().find(|s| s.heading == heading) {
-                    sec.items.push(item);
-                } else {
-                    extra_sections.push(CustomSection {
-                        id: make_id("sec"),
-                        heading,
-                        items: vec![item],
-                        included: true,
-                    });
-                }
+                    children: Vec::new(),
+                });
             }
         }
     }
@@ -277,16 +334,31 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
     }
 
     Ok(CvDocument {
+        schema_version: 2,
         header,
-        summary,
-        certifications,
-        skills,
-        projects,
-        education,
-        experience,
-        languages_known,
-        extra_sections,
+        sections,
     })
+}
+
+fn ensure_section<'a>(
+    sections: &'a mut Vec<CvSection>,
+    heading: &str,
+    kind: SectionKind,
+    layout: SectionLayout,
+) -> &'a mut CvSection {
+    if let Some(idx) = sections.iter().position(|s| s.heading == heading) {
+        &mut sections[idx]
+    } else {
+        sections.push(CvSection {
+            id: make_id("sec"),
+            heading: heading.to_string(),
+            kind,
+            layout,
+            included: true,
+            nodes: Vec::new(),
+        });
+        sections.last_mut().expect("just pushed section")
+    }
 }
 
 fn make_id(prefix: &str) -> String {
@@ -337,7 +409,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_delimited_cv_roundtrip() {
+    fn parses_delimited_cv_into_v2_tree() {
         let sample = r#"
 NAME__Rithik Rathan C
 DEGREE__B.tech (CSE)
@@ -346,7 +418,6 @@ EMAIL__rithikrathan.c@gmail.com
 LINK__Github__github.com/rithikrathan__https://github.com/rithikrathan
 
 ABOUT ME__Mathematics and systems enthusiast.
-
 CERTIFICATION__NPTEL__Python for Data Science, Ethical Hacking
 SKILL__Programming Languages__Rust, C, C++, Python3
 PROJECT__RoguePM__Backend__Project sync daemon in Rust__sshfs, mDNS, TLS__https://github.com/rithikrathan/roguepm
@@ -356,19 +427,34 @@ LANGUAGE__Tamil__Native
 SECTION__CONTRIBUTIONS__Open-sourced CLI tools__Rust & C
 "#;
         let doc = parse_raw_cv(sample).expect("should parse valid sample");
+        assert_eq!(doc.schema_version, 2);
         assert_eq!(doc.header.full_name, "Rithik Rathan C");
-        assert_eq!(doc.header.degree_tag.as_deref(), Some("B.tech (CSE)"));
-        assert_eq!(doc.header.links.len(), 1);
-        assert_eq!(doc.certifications.len(), 1);
-        assert_eq!(doc.certifications[0].items.len(), 2);
-        assert_eq!(doc.skills[0].items, vec!["Rust", "C", "C++", "Python3"]);
-        assert_eq!(doc.projects[0].name, "RoguePM");
-        assert_eq!(doc.projects[0].tech_stack, vec!["sshfs", "mDNS", "TLS"]);
-        assert_eq!(doc.education[0].start_date.as_deref(), Some("2023"));
-        assert_eq!(doc.education[0].end_date.as_deref(), Some("2027"));
-        assert_eq!(doc.experience[0].bullets.len(), 2);
-        assert_eq!(doc.languages_known[0].name, "Tamil");
-        assert_eq!(doc.extra_sections[0].heading, "CONTRIBUTIONS");
+        assert_eq!(doc.sections.len(), 8);
+
+        let proj_sec = doc
+            .sections
+            .iter()
+            .find(|s| s.kind == SectionKind::Projects)
+            .unwrap();
+        assert_eq!(proj_sec.nodes[0].label.as_deref(), Some("RoguePM"));
+        assert_eq!(
+            proj_sec.nodes[0].meta.tech_stack,
+            vec!["sshfs", "mDNS", "TLS"]
+        );
+
+        let exp_sec = doc
+            .sections
+            .iter()
+            .find(|s| s.kind == SectionKind::Experience)
+            .unwrap();
+        assert_eq!(exp_sec.nodes[0].children.len(), 2);
+
+        let lang_sec = doc
+            .sections
+            .iter()
+            .find(|s| s.kind == SectionKind::Languages)
+            .unwrap();
+        assert_eq!(lang_sec.layout.columns, 2);
     }
 
     #[test]

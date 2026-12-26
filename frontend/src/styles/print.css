@@ -14,12 +14,15 @@
   }
 
   .no-print,
-  .page-break-guide {
+  .page-break-guide,
+  .manual-break-banner,
+  .section-float-bar {
     display: none !important;
   }
 
   .cv-clickable,
-  .cv-clickable:hover {
+  .cv-clickable:hover,
+  .cv-clickable.is-selected {
     outline: none !important;
     background: transparent !important;
   }
@@ -41,7 +44,11 @@
     border-radius: 0 !important;
   }
 
-  /* Clean multi-page pagination rules so headings/entries never split awkwardly */
+  .cv-page-break-before {
+    break-before: page;
+    page-break-before: always;
+  }
+
   .cv-heading {
     break-after: avoid;
     page-break-after: avoid;

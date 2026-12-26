@@ -1,5 +1,5 @@
 import {
-  Database,
+  Award,
   Eye,
   FileText,
   GitBranch,
@@ -10,22 +10,21 @@ import {
 import { useEffect, useRef, useState } from 'react';
 import { useReactToPrint } from 'react-to-print';
 import { api } from './api/client';
+import { AiDrawer } from './components/preview/AiDrawer';
 import { AtsBar } from './components/preview/AtsBar';
 import { CvSheet } from './components/preview/CvSheet';
 import { BaseCvTab } from './components/workbench/BaseCvTab';
 import { DirectEditTab } from './components/workbench/DirectEditTab';
-import { ExtrasTab } from './components/workbench/ExtrasTab';
 import { GithubTab } from './components/workbench/GithubTab';
 import { SettingsTab } from './components/workbench/SettingsTab';
-import { TailorTab } from './components/workbench/TailorTab';
+import { VaultTab } from './components/workbench/VaultTab';
 import { useCvStore, type WorkbenchTab } from './store/useCvStore';
 
 const TABS: Array<{ id: WorkbenchTab; label: string; icon: typeof SlidersHorizontal }> = [
   { id: 'edit', label: 'Edit CV', icon: SlidersHorizontal },
-  { id: 'tailor', label: 'Tailor', icon: Sparkles },
-  { id: 'base', label: 'Base CV', icon: FileText },
+  { id: 'vault', label: 'Vault', icon: Award },
   { id: 'github', label: 'GitHub', icon: GitBranch },
-  { id: 'extras', label: 'Extras', icon: Database },
+  { id: 'base', label: 'Base CV', icon: FileText },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 
@@ -42,6 +41,7 @@ export default function App() {
   const jobDescription = useCvStore((s) => s.jobDescription);
   const setAtsReport = useCvStore((s) => s.setAtsReport);
   const setBackendHealth = useCvStore((s) => s.setBackendHealth);
+  const openAiDrawer = useCvStore((s) => s.openAiDrawer);
 
   const sheetRef = useRef<HTMLElement>(null);
   const scrollWrapRef = useRef<HTMLDivElement>(null);
@@ -69,7 +69,6 @@ export default function App() {
     };
   }, [settings.backendUrl, setBackendHealth]);
 
-  // Phase 4 live editing loop: debounced deterministic Rust ATS re-scoring while online
   useEffect(() => {
     if (!backendHealth) return;
     let cancelled = false;
@@ -80,7 +79,7 @@ export default function App() {
           if (!cancelled) setAtsReport(report);
         })
         .catch(() => {
-          // Local scorer stays active if the request fails
+          // Local scorer stays active if offline
         });
     }, 350);
     return () => {
@@ -89,7 +88,6 @@ export default function App() {
     };
   }, [cv, jobDescription, backendHealth, settings.backendUrl, setAtsReport]);
 
-  // Scale A4 sheet smoothly to fit viewport width when in 'fit' zoom mode
   useEffect(() => {
     const el = scrollWrapRef.current;
     if (!el) return;
@@ -118,17 +116,27 @@ export default function App() {
           <div className="brand-row">
             <div>
               <div className="brand-title">cvvvvvvvvv</div>
-              <div className="brand-sub">Resume Studio · A4 &amp; Multi-Page</div>
+              <div className="brand-sub">Hybrid Tree CV · Preview-First AI</div>
             </div>
-            <button
-              type="button"
-              className={`header-settings-btn ${activeTab === 'settings' ? 'is-active' : ''}`}
-              onClick={() => setActiveTab('settings')}
-              title="Open Settings (NVIDIA NIM / Gemini API Key)"
-              aria-label="Settings"
-            >
-              <Settings size={16} />
-            </button>
+            <div className="row-actions">
+              <button
+                type="button"
+                className="btn btn-ai btn-xs"
+                onClick={() => openAiDrawer('body', null)}
+                title="Open AI Editor"
+              >
+                <Sparkles size={13} />
+                AI
+              </button>
+              <button
+                type="button"
+                className={`header-settings-btn ${activeTab === 'settings' ? 'is-active' : ''}`}
+                onClick={() => setActiveTab('settings')}
+                aria-label="Settings"
+              >
+                <Settings size={15} />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -150,10 +158,9 @@ export default function App() {
 
         <div className="workbench-body">
           {activeTab === 'edit' && <DirectEditTab />}
-          {activeTab === 'tailor' && <TailorTab />}
-          {activeTab === 'base' && <BaseCvTab />}
+          {activeTab === 'vault' && <VaultTab />}
           {activeTab === 'github' && <GithubTab />}
-          {activeTab === 'extras' && <ExtrasTab />}
+          {activeTab === 'base' && <BaseCvTab />}
           {activeTab === 'settings' && <SettingsTab />}
         </div>
       </aside>
@@ -171,15 +178,14 @@ export default function App() {
               height: sheetHeight ? `${Math.round(sheetHeight * effectiveScale)}px` : 'auto',
             }}
           >
-            <div
-              className="sheet-scale-inner"
-              style={{ transform: `scale(${effectiveScale})` }}
-            >
+            <div className="sheet-scale-inner" style={{ transform: `scale(${effectiveScale})` }}>
               <CvSheet ref={sheetRef} cv={cv} />
             </div>
           </div>
         </div>
       </main>
+
+      <AiDrawer />
 
       {/* Thumb-friendly Bottom Navigation Bar on Phones & Tablets */}
       <nav className="mobile-bottom-nav no-print" aria-label="Mobile navigation">
@@ -193,11 +199,11 @@ export default function App() {
         </button>
         <button
           type="button"
-          className={`m-nav-btn ${mobileView === 'edit' && activeTab === 'tailor' ? 'is-active' : ''}`}
-          onClick={() => openMobileTab('tailor')}
+          className={`m-nav-btn ${mobileView === 'edit' && activeTab === 'vault' ? 'is-active' : ''}`}
+          onClick={() => openMobileTab('vault')}
         >
-          <Sparkles size={18} />
-          <span>Tailor</span>
+          <Award size={18} />
+          <span>Vault</span>
         </button>
         <button
           type="button"

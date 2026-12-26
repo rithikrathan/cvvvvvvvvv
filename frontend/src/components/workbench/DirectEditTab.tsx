@@ -1,23 +1,331 @@
-import { Download, Plus, Save, Upload } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Bold,
+  ChevronDown,
+  ChevronRight,
+  Code,
+  Columns2,
+  Download,
+  IndentDecrease,
+  IndentIncrease,
+  Italic,
+  Link2,
+  Plus,
+  Save,
+  Scissors,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { type ChangeEvent, useRef, useState } from 'react';
 import { api } from '../../api/client';
-import { useCvStore } from '../../store/useCvStore';
-import type { CvDocument } from '../../types/CvDocument';
-import {
-  BulletListEditor,
-  ChipListEditor,
-  MoveDeleteBar,
-  SectionAccordion,
-} from './EditorPrimitives';
+import { ensureV2CvDocument } from '../../data/mockCv';
+import { countWords, MAX_NODE_DEPTH, useCvStore } from '../../store/useCvStore';
+import type { CvNode } from '../../types/CvNode';
+import type { SectionKind } from '../../types/SectionKind';
+
+const SECTION_KIND_OPTIONS: Array<{ kind: SectionKind; label: string }> = [
+  { kind: 'about', label: 'About' },
+  { kind: 'certifications', label: 'Certifications' },
+  { kind: 'skills', label: 'Skills' },
+  { kind: 'projects', label: 'Projects' },
+  { kind: 'education', label: 'Education' },
+  { kind: 'experience', label: 'Experience' },
+  { kind: 'languages', label: 'Languages' },
+  { kind: 'contributions', label: 'Contributions' },
+  { kind: 'custom', label: 'Custom' },
+];
+
+interface TreeNodeEditorProps {
+  sectionId: string;
+  node: CvNode;
+  depth: number;
+  index: number;
+  siblingCount: number;
+}
+
+function TreeNodeEditor({
+  sectionId,
+  node,
+  depth,
+  index,
+  siblingCount,
+}: TreeNodeEditorProps) {
+  const updateNode = useCvStore((s) => s.updateNode);
+  const updateNodeMeta = useCvStore((s) => s.updateNodeMeta);
+  const removeNode = useCvStore((s) => s.removeNode);
+  const moveNode = useCvStore((s) => s.moveNode);
+  const indentNode = useCvStore((s) => s.indentNode);
+  const outdentNode = useCvStore((s) => s.outdentNode);
+  const addNode = useCvStore((s) => s.addNode);
+
+  const [expanded, setExpanded] = useState(depth === 0 && node.children.length > 0);
+  const [showMeta, setShowMeta] = useState(false);
+
+  const applyWrap = (prefix: string, suffix: string) => {
+    const next = node.text ? `${node.text} ${prefix}text${suffix}` : `${prefix}text${suffix}`;
+    updateNode(sectionId, node.id, { text: next });
+  };
+
+  const words = countWords(node.text);
+  const isBulletOver = (node.kind === 'bullet' || node.kind === 'detail') && words > 22;
+
+  return (
+    <div
+      className={`tree-node depth-${depth} ${node.included ? '' : 'is-off'}`}
+      data-depth={depth}
+    >
+      <div className="tree-node-top">
+        <div className="tree-node-left">
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setExpanded((v) => !v)}
+            aria-label={expanded ? 'Collapse children' : 'Expand children'}
+          >
+            {node.children.length > 0 ? (
+              expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />
+            ) : (
+              <span className="depth-dot" />
+            )}
+          </button>
+          <input
+            type="checkbox"
+            checked={node.included}
+            onChange={() => updateNode(sectionId, node.id, { included: !node.included })}
+            title="Show/hide entry"
+          />
+          <span className="tree-level-badge">L{depth + 1}</span>
+          <span className={`source-badge source-${node.source}`}>{node.source}</span>
+        </div>
+
+        <div className="mini-actions">
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={index === 0}
+            onClick={() => moveNode(sectionId, node.id, -1)}
+            title="Move up"
+            aria-label="Move up"
+          >
+            <ArrowUp size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={index === siblingCount - 1}
+            onClick={() => moveNode(sectionId, node.id, 1)}
+            title="Move down"
+            aria-label="Move down"
+          >
+            <ArrowDown size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={depth === 0}
+            onClick={() => outdentNode(sectionId, node.id)}
+            title="Outdent (move up one level)"
+            aria-label="Outdent"
+          >
+            <IndentDecrease size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn"
+            disabled={index === 0 || depth + 1 >= MAX_NODE_DEPTH}
+            onClick={() => indentNode(sectionId, node.id)}
+            title="Indent (nest under previous sibling)"
+            aria-label="Indent"
+          >
+            <IndentIncrease size={13} />
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-danger"
+            onClick={() => removeNode(sectionId, node.id)}
+            title="Delete node"
+            aria-label="Delete"
+          >
+            <Trash2 size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div className="tree-node-fields">
+        <input
+          className="field-input field-sm"
+          placeholder={depth === 0 ? 'Label / Title / Category (optional)' : 'Bold lead-in (optional)'}
+          value={node.label ?? ''}
+          onChange={(e) => updateNode(sectionId, node.id, { label: e.target.value || null })}
+        />
+
+        <div className="md-toolbar">
+          <span className="field-label">Markdown text</span>
+          <div className="md-btns">
+            <button
+              type="button"
+              className="md-btn"
+              title="Append **bold**"
+              onClick={() => applyWrap('**', '**')}
+            >
+              <Bold size={11} />
+            </button>
+            <button
+              type="button"
+              className="md-btn"
+              title="Append *italic*"
+              onClick={() => applyWrap('*', '*')}
+            >
+              <Italic size={11} />
+            </button>
+            <button
+              type="button"
+              className="md-btn"
+              title="Append `code`"
+              onClick={() => applyWrap('`', '`')}
+            >
+              <Code size={11} />
+            </button>
+            <button
+              type="button"
+              className="md-btn"
+              title="Append [label](https://...)"
+              onClick={() => applyWrap('[', '](https://example.com)')}
+            >
+              <Link2 size={11} />
+            </button>
+            <span className={`word-tag ${isBulletOver ? 'is-over' : ''}`}>{words}w</span>
+          </div>
+        </div>
+
+        <textarea
+          className={`field-textarea field-sm ${isBulletOver ? 'field-warn' : ''}`}
+          rows={depth === 0 ? 2 : 1}
+          placeholder="Content (supports **bold**, *italic*, `code`, [label](url))..."
+          value={node.text}
+          onChange={(e) => updateNode(sectionId, node.id, { text: e.target.value })}
+        />
+
+        <div className="tree-footer-btns">
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            onClick={() => setShowMeta((v) => !v)}
+          >
+            {showMeta ? 'Hide details' : 'Details / tags'}
+          </button>
+          {depth + 1 < MAX_NODE_DEPTH && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => {
+                addNode(sectionId, node.id, {
+                  kind: depth === 0 ? 'bullet' : 'detail',
+                  label: null,
+                  text: '',
+                });
+                setExpanded(true);
+              }}
+            >
+              <Plus size={11} />
+              Child
+            </button>
+          )}
+        </div>
+
+        {showMeta && (
+          <div className="meta-drawer grid-2">
+            <input
+              className="field-input field-sm"
+              placeholder="Tag (AI, Backend…)"
+              value={node.meta.tag ?? ''}
+              onChange={(e) => updateNodeMeta(sectionId, node.id, { tag: e.target.value || null })}
+            />
+            <input
+              className="field-input field-sm"
+              placeholder="Location"
+              value={node.meta.location ?? ''}
+              onChange={(e) =>
+                updateNodeMeta(sectionId, node.id, { location: e.target.value || null })
+              }
+            />
+            <input
+              className="field-input field-sm"
+              placeholder="Start year / date"
+              value={node.meta.start_date ?? ''}
+              onChange={(e) =>
+                updateNodeMeta(sectionId, node.id, { start_date: e.target.value || null })
+              }
+            />
+            <input
+              className="field-input field-sm"
+              placeholder="End year / Present"
+              value={node.meta.end_date ?? ''}
+              onChange={(e) =>
+                updateNodeMeta(sectionId, node.id, { end_date: e.target.value || null })
+              }
+            />
+            <input
+              className="field-input field-sm"
+              placeholder="Proficiency / Note (*pursuing)"
+              value={node.meta.proficiency ?? node.meta.note ?? ''}
+              onChange={(e) => {
+                const v = e.target.value || null;
+                updateNodeMeta(sectionId, node.id, {
+                  proficiency: node.kind === 'language' ? v : node.meta.proficiency,
+                  note: node.kind === 'education' ? v : node.meta.note,
+                });
+              }}
+            />
+            <input
+              className="field-input field-sm"
+              placeholder="URL (https://...)"
+              value={node.meta.url ?? ''}
+              onChange={(e) => updateNodeMeta(sectionId, node.id, { url: e.target.value || null })}
+            />
+            <input
+              className="field-input field-sm grid-span-2"
+              placeholder="Tech stack / tags (comma-separated)"
+              value={node.meta.tech_stack.join(', ')}
+              onChange={(e) =>
+                updateNodeMeta(sectionId, node.id, {
+                  tech_stack: e.target.value
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean),
+                })
+              }
+            />
+          </div>
+        )}
+      </div>
+
+      {expanded && node.children.length > 0 && (
+        <div className="tree-children">
+          {node.children.map((child, idx) => (
+            <TreeNodeEditor
+              key={child.id}
+              sectionId={sectionId}
+              node={child}
+              depth={depth + 1}
+              index={idx}
+              siblingCount={node.children.length}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function DirectEditTab() {
   const cv = useCvStore((s) => s.cv);
-  const activeSection = useCvStore((s) => s.activeSection);
-  const setActiveSection = useCvStore((s) => s.setActiveSection);
+  const activeSectionId = useCvStore((s) => s.activeSectionId);
+  const setActiveSectionId = useCvStore((s) => s.setActiveSectionId);
   const setCv = useCvStore((s) => s.setCv);
   const backendUrl = useCvStore((s) => s.settings.backendUrl);
   const backendHealth = useCvStore((s) => s.backendHealth);
-  const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
   const updateHeader = useCvStore((s) => s.updateHeader);
   const addHeaderLink = useCvStore((s) => s.addHeaderLink);
@@ -25,62 +333,22 @@ export function DirectEditTab() {
   const removeHeaderLink = useCvStore((s) => s.removeHeaderLink);
   const moveHeaderLink = useCvStore((s) => s.moveHeaderLink);
 
-  const updateSummary = useCvStore((s) => s.updateSummary);
-
-  const addCertification = useCvStore((s) => s.addCertification);
-  const updateCertification = useCvStore((s) => s.updateCertification);
-  const removeCertification = useCvStore((s) => s.removeCertification);
-  const moveCertification = useCvStore((s) => s.moveCertification);
-
-  const addSkillGroup = useCvStore((s) => s.addSkillGroup);
-  const updateSkillGroup = useCvStore((s) => s.updateSkillGroup);
-  const removeSkillGroup = useCvStore((s) => s.removeSkillGroup);
-  const moveSkillGroup = useCvStore((s) => s.moveSkillGroup);
-
-  const addProject = useCvStore((s) => s.addProject);
-  const updateProject = useCvStore((s) => s.updateProject);
-  const removeProject = useCvStore((s) => s.removeProject);
-  const moveProject = useCvStore((s) => s.moveProject);
-
-  const addEducation = useCvStore((s) => s.addEducation);
-  const updateEducation = useCvStore((s) => s.updateEducation);
-  const removeEducation = useCvStore((s) => s.removeEducation);
-  const moveEducation = useCvStore((s) => s.moveEducation);
-
-  const addExperience = useCvStore((s) => s.addExperience);
-  const updateExperience = useCvStore((s) => s.updateExperience);
-  const removeExperience = useCvStore((s) => s.removeExperience);
-  const moveExperience = useCvStore((s) => s.moveExperience);
-
-  const addLanguage = useCvStore((s) => s.addLanguage);
-  const updateLanguage = useCvStore((s) => s.updateLanguage);
-  const removeLanguage = useCvStore((s) => s.removeLanguage);
-  const moveLanguage = useCvStore((s) => s.moveLanguage);
-
-  const addExtraSection = useCvStore((s) => s.addExtraSection);
-  const updateExtraSection = useCvStore((s) => s.updateExtraSection);
-  const removeExtraSection = useCvStore((s) => s.removeExtraSection);
-  const moveExtraSection = useCvStore((s) => s.moveExtraSection);
-  const addExtraSectionItem = useCvStore((s) => s.addExtraSectionItem);
-  const updateExtraSectionItem = useCvStore((s) => s.updateExtraSectionItem);
-  const removeExtraSectionItem = useCvStore((s) => s.removeExtraSectionItem);
-  const moveExtraSectionItem = useCvStore((s) => s.moveExtraSectionItem);
+  const addSection = useCvStore((s) => s.addSection);
+  const updateSection = useCvStore((s) => s.updateSection);
+  const updateSectionLayout = useCvStore((s) => s.updateSectionLayout);
+  const removeSection = useCvStore((s) => s.removeSection);
+  const moveSection = useCvStore((s) => s.moveSection);
+  const addNode = useCvStore((s) => s.addNode);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const toggleSection = (id: typeof activeSection) => {
-    setActiveSection(activeSection === id ? 'header' : id);
-    if (activeSection === id && id === 'header') {
-      setActiveSection('projects');
-    }
-  };
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
   const handleExportJson = () => {
     const blob = new Blob([JSON.stringify(cv, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${cv.header.full_name.replace(/\s+/g, '_')}_cv.json`;
+    a.download = `${cv.header.full_name.replace(/\s+/g, '_')}_cv_v2.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -91,12 +359,10 @@ export function DirectEditTab() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result)) as CvDocument;
-        if (parsed && parsed.header && Array.isArray(parsed.projects)) {
-          setCv(parsed);
-        }
+        const parsed = JSON.parse(String(reader.result));
+        setCv(ensureV2CvDocument(parsed));
       } catch {
-        // Ignore invalid JSON files
+        // Ignore invalid JSON
       }
     };
     reader.readAsText(file);
@@ -116,14 +382,16 @@ export function DirectEditTab() {
 
   return (
     <div className="tab-pane">
-      {/* Quick JSON Backup & DB Save Row */}
+      {/* Backup / Save / Add Section bar */}
       <div className="utility-bar">
-        <span className="utility-hint">
-          {saveMsg ?? 'Auto-saved locally · Tap preview section to jump'}
-        </span>
+        <span className="utility-hint">{saveMsg ?? 'Auto-saved · 3-level tree'}</span>
         <div className="utility-actions">
           {backendHealth && (
-            <button type="button" className="btn btn-primary btn-xs" onClick={() => void handleSaveToDb()}>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={() => void handleSaveToDb()}
+            >
               <Save size={12} />
               Save DB
             </button>
@@ -150,665 +418,345 @@ export function DirectEditTab() {
         </div>
       </div>
 
-      {/* 1. HEADER & LINKS */}
-      <SectionAccordion
-        title="Header & Links"
-        countLabel={`${cv.header.links.length} links`}
-        open={activeSection === 'header'}
-        onToggle={() => toggleSection('header')}
-      >
-        <div className="grid-2">
-          <label className="field-group">
-            <span className="field-label">Full Name</span>
-            <input
-              className="field-input field-sm"
-              value={cv.header.full_name}
-              onChange={(e) => updateHeader({ full_name: e.target.value })}
-            />
-          </label>
-          <label className="field-group">
-            <span className="field-label">Degree Tag</span>
-            <input
-              className="field-input field-sm"
-              placeholder="e.g. B.tech (CSE)"
-              value={cv.header.degree_tag ?? ''}
-              onChange={(e) => updateHeader({ degree_tag: e.target.value || null })}
-            />
-          </label>
-          <label className="field-group">
-            <span className="field-label">Phone</span>
-            <input
-              className="field-input field-sm"
-              value={cv.header.phone ?? ''}
-              onChange={(e) => updateHeader({ phone: e.target.value || null })}
-            />
-          </label>
-          <label className="field-group">
-            <span className="field-label">Email</span>
-            <input
-              className="field-input field-sm"
-              value={cv.header.email ?? ''}
-              onChange={(e) => updateHeader({ email: e.target.value || null })}
-            />
-          </label>
-          <label className="field-group grid-span-2">
-            <span className="field-label">Location (optional)</span>
-            <input
-              className="field-input field-sm"
-              placeholder="Puducherry"
-              value={cv.header.location ?? ''}
-              onChange={(e) => updateHeader({ location: e.target.value || null })}
-            />
-          </label>
-        </div>
-
-        <div className="sub-section-head">
-          <span className="field-label">Profile Links</span>
+      {/* FIXED HEADER & CONTACT INFO (100% manually editable, locked from AI) */}
+      <section className={`accordion-card ${activeSectionId === 'header' ? 'is-open' : ''}`}>
+        <div className="accordion-head">
+          <button
+            type="button"
+            className="accordion-toggle"
+            onClick={() => setActiveSectionId(activeSectionId === 'header' ? '' : 'header')}
+          >
+            {activeSectionId === 'header' ? (
+              <ChevronDown size={15} />
+            ) : (
+              <ChevronRight size={15} />
+            )}
+            <span className="accordion-title">Header &amp; Contact</span>
+            <span className="count-pill">{cv.header.links.length} links</span>
+          </button>
           <button
             type="button"
             className="btn btn-ghost btn-xs"
-            onClick={() => addHeaderLink()}
+            onClick={() => {
+              addHeaderLink();
+              setActiveSectionId('header');
+            }}
           >
             <Plus size={12} />
-            Add Link
+            Link
           </button>
         </div>
-        <div className="item-list">
-          {cv.header.links.map((link, idx) => (
-            <div key={idx} className="editor-card">
-              <div className="editor-card-top">
-                <span className="card-kicker">{link.label || 'Link'}</span>
-                <MoveDeleteBar
-                  index={idx}
-                  length={cv.header.links.length}
-                  onMove={(dir) => moveHeaderLink(idx, dir)}
-                  onDelete={() => removeHeaderLink(idx)}
-                  deleteLabel="Remove link"
-                />
-              </div>
-              <div className="grid-2">
-                <input
-                  className="field-input field-sm"
-                  placeholder="Label (LinkedIn)"
-                  value={link.label}
-                  onChange={(e) => updateHeaderLink(idx, { label: e.target.value })}
-                />
-                <input
-                  className="field-input field-sm"
-                  placeholder="Display text"
-                  value={link.display}
-                  onChange={(e) => updateHeaderLink(idx, { display: e.target.value })}
-                />
-                <input
-                  className="field-input field-sm grid-span-2"
-                  placeholder="https://..."
-                  value={link.url}
-                  onChange={(e) => updateHeaderLink(idx, { url: e.target.value })}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-      </SectionAccordion>
 
-      {/* 2. ABOUT ME */}
-      <SectionAccordion
-        title="About Me"
-        countLabel={`${(cv.summary ?? '').trim() ? 'Shown' : 'Hidden'}`}
-        open={activeSection === 'summary'}
-        onToggle={() => toggleSection('summary')}
-      >
-        <textarea
-          className="field-textarea"
-          rows={5}
-          placeholder="Short summary (leave empty to hide the ABOUT ME section)..."
-          value={cv.summary ?? ''}
-          onChange={(e) => updateSummary(e.target.value)}
-        />
-      </SectionAccordion>
-
-      {/* 3. CERTIFICATIONS */}
-      <SectionAccordion
-        title="Certifications"
-        countLabel={`${cv.certifications.filter((c) => c.included).length}/${cv.certifications.length}`}
-        open={activeSection === 'certifications'}
-        onToggle={() => toggleSection('certifications')}
-        onAdd={() => {
-          addCertification();
-          setActiveSection('certifications');
-        }}
-      >
-        <div className="item-list">
-          {cv.certifications.map((cert, idx) => (
-            <div key={cert.id} className={`editor-card ${cert.included ? '' : 'is-off'}`}>
-              <div className="editor-card-top">
-                <label className="toggle-header">
-                  <input
-                    type="checkbox"
-                    checked={cert.included}
-                    onChange={() => updateCertification(cert.id, { included: !cert.included })}
-                  />
-                  <span className="toggle-name">{cert.issuer || 'Issuer'}</span>
-                </label>
-                <MoveDeleteBar
-                  index={idx}
-                  length={cv.certifications.length}
-                  onMove={(dir) => moveCertification(idx, dir)}
-                  onDelete={() => removeCertification(cert.id)}
-                />
-              </div>
+        {activeSectionId === 'header' && (
+          <div className="accordion-body">
+            <div className="grid-2">
               <label className="field-group">
-                <span className="field-label">Issuer / Prefix</span>
+                <span className="field-label">Full Name</span>
                 <input
                   className="field-input field-sm"
-                  value={cert.issuer}
-                  onChange={(e) => updateCertification(cert.id, { issuer: e.target.value })}
+                  value={cv.header.full_name}
+                  onChange={(e) => updateHeader({ full_name: e.target.value })}
                 />
               </label>
-              <ChipListEditor
-                label="Certifications"
-                items={cert.items}
-                placeholder="Add certification..."
-                onChange={(items) => updateCertification(cert.id, { items })}
-              />
-            </div>
-          ))}
-        </div>
-      </SectionAccordion>
-
-      {/* 4. SKILLS */}
-      <SectionAccordion
-        title="Skills"
-        countLabel={`${cv.skills.filter((s) => s.included).length}/${cv.skills.length}`}
-        open={activeSection === 'skills'}
-        onToggle={() => toggleSection('skills')}
-        onAdd={() => {
-          addSkillGroup();
-          setActiveSection('skills');
-        }}
-      >
-        <div className="item-list">
-          {cv.skills.map((group, idx) => (
-            <div key={group.id} className={`editor-card ${group.included ? '' : 'is-off'}`}>
-              <div className="editor-card-top">
-                <label className="toggle-header">
-                  <input
-                    type="checkbox"
-                    checked={group.included}
-                    onChange={() => updateSkillGroup(group.id, { included: !group.included })}
-                  />
-                  <span className="toggle-name">{group.category || 'Category'}</span>
-                </label>
-                <MoveDeleteBar
-                  index={idx}
-                  length={cv.skills.length}
-                  onMove={(dir) => moveSkillGroup(idx, dir)}
-                  onDelete={() => removeSkillGroup(group.id)}
-                />
-              </div>
               <label className="field-group">
-                <span className="field-label">Category Name</span>
+                <span className="field-label">Degree Tag</span>
                 <input
                   className="field-input field-sm"
-                  value={group.category}
-                  onChange={(e) => updateSkillGroup(group.id, { category: e.target.value })}
+                  placeholder="B.tech (CSE)"
+                  value={cv.header.degree_tag ?? ''}
+                  onChange={(e) => updateHeader({ degree_tag: e.target.value || null })}
                 />
               </label>
-              <ChipListEditor
-                label={`Skills (${group.items.length})`}
-                items={group.items}
-                placeholder="Add skill (e.g. Rust, Docker)..."
-                onChange={(items) => updateSkillGroup(group.id, { items })}
-              />
-            </div>
-          ))}
-        </div>
-      </SectionAccordion>
-
-      {/* 5. PROJECTS */}
-      <SectionAccordion
-        title="Projects"
-        countLabel={`${cv.projects.filter((p) => p.included).length}/${cv.projects.length}`}
-        open={activeSection === 'projects'}
-        onToggle={() => toggleSection('projects')}
-        onAdd={() => {
-          addProject();
-          setActiveSection('projects');
-        }}
-      >
-        <div className="item-list">
-          {cv.projects.map((proj, idx) => (
-            <div key={proj.id} className={`editor-card ${proj.included ? '' : 'is-off'}`}>
-              <div className="editor-card-top">
-                <label className="toggle-header">
-                  <input
-                    type="checkbox"
-                    checked={proj.included}
-                    onChange={() => updateProject(proj.id, { included: !proj.included })}
-                  />
-                  <span className="toggle-name">{proj.name || 'Untitled Project'}</span>
-                  <span className={`source-badge source-${proj.source}`}>{proj.source}</span>
-                </label>
-                <MoveDeleteBar
-                  index={idx}
-                  length={cv.projects.length}
-                  onMove={(dir) => moveProject(idx, dir)}
-                  onDelete={() => removeProject(proj.id)}
-                />
-              </div>
-              <div className="grid-2">
-                <label className="field-group">
-                  <span className="field-label">Project Name</span>
-                  <input
-                    className="field-input field-sm"
-                    value={proj.name}
-                    onChange={(e) => updateProject(proj.id, { name: e.target.value })}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="field-label">Domain Tag (optional)</span>
-                  <input
-                    className="field-input field-sm"
-                    placeholder="AI / Backend / Robotics"
-                    value={proj.tag ?? ''}
-                    onChange={(e) => updateProject(proj.id, { tag: e.target.value || null })}
-                  />
-                </label>
-                <label className="field-group grid-span-2">
-                  <span className="field-label">Project URL (optional)</span>
-                  <input
-                    className="field-input field-sm"
-                    placeholder="https://github.com/..."
-                    value={proj.url ?? ''}
-                    onChange={(e) => updateProject(proj.id, { url: e.target.value || null })}
-                  />
-                </label>
-              </div>
               <label className="field-group">
-                <span className="field-label">Description</span>
-                <textarea
-                  className="field-textarea field-sm"
-                  rows={2}
-                  value={proj.description}
-                  onChange={(e) => updateProject(proj.id, { description: e.target.value })}
+                <span className="field-label">Phone</span>
+                <input
+                  className="field-input field-sm"
+                  value={cv.header.phone ?? ''}
+                  onChange={(e) => updateHeader({ phone: e.target.value || null })}
                 />
               </label>
-              <ChipListEditor
-                label="Tech Stack"
-                items={proj.tech_stack}
-                placeholder="Add tech (e.g. Rust, sshfs)..."
-                onChange={(tech_stack) => updateProject(proj.id, { tech_stack })}
-              />
-              <BulletListEditor
-                label="Optional Bullets (max 22 words each)"
-                bullets={proj.bullets}
-                onChange={(bullets) => updateProject(proj.id, { bullets })}
-              />
-            </div>
-          ))}
-        </div>
-      </SectionAccordion>
-
-      {/* 6. EDUCATION */}
-      <SectionAccordion
-        title="Education"
-        countLabel={`${cv.education.filter((e) => e.included).length}/${cv.education.length}`}
-        open={activeSection === 'education'}
-        onToggle={() => toggleSection('education')}
-        onAdd={() => {
-          addEducation();
-          setActiveSection('education');
-        }}
-      >
-        <div className="item-list">
-          {cv.education.map((edu, idx) => (
-            <div key={edu.id} className={`editor-card ${edu.included ? '' : 'is-off'}`}>
-              <div className="editor-card-top">
-                <label className="toggle-header">
-                  <input
-                    type="checkbox"
-                    checked={edu.included}
-                    onChange={() => updateEducation(edu.id, { included: !edu.included })}
-                  />
-                  <span className="toggle-name">{edu.institution || 'Institution'}</span>
-                </label>
-                <MoveDeleteBar
-                  index={idx}
-                  length={cv.education.length}
-                  onMove={(dir) => moveEducation(idx, dir)}
-                  onDelete={() => removeEducation(edu.id)}
+              <label className="field-group">
+                <span className="field-label">Email</span>
+                <input
+                  className="field-input field-sm"
+                  value={cv.header.email ?? ''}
+                  onChange={(e) => updateHeader({ email: e.target.value || null })}
                 />
-              </div>
-              <div className="grid-2">
-                <label className="field-group grid-span-2">
-                  <span className="field-label">Institution</span>
-                  <input
-                    className="field-input field-sm"
-                    value={edu.institution}
-                    onChange={(e) => updateEducation(edu.id, { institution: e.target.value })}
-                  />
-                </label>
-                <label className="field-group grid-span-2">
-                  <span className="field-label">Degree</span>
-                  <input
-                    className="field-input field-sm"
-                    value={edu.degree}
-                    onChange={(e) => updateEducation(edu.id, { degree: e.target.value })}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="field-label">Location</span>
-                  <input
-                    className="field-input field-sm"
-                    value={edu.location ?? ''}
-                    onChange={(e) => updateEducation(edu.id, { location: e.target.value || null })}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="field-label">Note (e.g. *pursuing)</span>
-                  <input
-                    className="field-input field-sm"
-                    value={edu.note ?? ''}
-                    onChange={(e) => updateEducation(edu.id, { note: e.target.value || null })}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="field-label">Start Year</span>
-                  <input
-                    className="field-input field-sm"
-                    value={edu.start_date ?? ''}
-                    onChange={(e) => updateEducation(edu.id, { start_date: e.target.value || null })}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="field-label">End Year</span>
-                  <input
-                    className="field-input field-sm"
-                    value={edu.end_date ?? ''}
-                    onChange={(e) => updateEducation(edu.id, { end_date: e.target.value || null })}
-                  />
-                </label>
-              </div>
-              <BulletListEditor
-                label="Highlights / Coursework (optional)"
-                bullets={edu.highlights}
-                maxWords={0}
-                placeholder="Add highlight or CGPA..."
-                onChange={(highlights) => updateEducation(edu.id, { highlights })}
-              />
-            </div>
-          ))}
-        </div>
-      </SectionAccordion>
-
-      {/* 7. EXPERIENCE / INTERNSHIPS */}
-      <SectionAccordion
-        title="Experience / Internships"
-        countLabel={`${cv.experience.filter((e) => e.included).length}/${cv.experience.length}`}
-        open={activeSection === 'experience'}
-        onToggle={() => toggleSection('experience')}
-        onAdd={() => {
-          addExperience();
-          setActiveSection('experience');
-        }}
-      >
-        <div className="item-list">
-          {cv.experience.map((exp, idx) => (
-            <div key={exp.id} className={`editor-card ${exp.included ? '' : 'is-off'}`}>
-              <div className="editor-card-top">
-                <label className="toggle-header">
-                  <input
-                    type="checkbox"
-                    checked={exp.included}
-                    onChange={() => updateExperience(exp.id, { included: !exp.included })}
-                  />
-                  <span className="toggle-name">{exp.company || 'Company'}</span>
-                </label>
-                <MoveDeleteBar
-                  index={idx}
-                  length={cv.experience.length}
-                  onMove={(dir) => moveExperience(idx, dir)}
-                  onDelete={() => removeExperience(exp.id)}
+              </label>
+              <label className="field-group grid-span-2">
+                <span className="field-label">Location (optional)</span>
+                <input
+                  className="field-input field-sm"
+                  value={cv.header.location ?? ''}
+                  onChange={(e) => updateHeader({ location: e.target.value || null })}
                 />
-              </div>
-              <div className="grid-2">
-                <label className="field-group">
-                  <span className="field-label">Role</span>
-                  <input
-                    className="field-input field-sm"
-                    value={exp.role}
-                    onChange={(e) => updateExperience(exp.id, { role: e.target.value })}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="field-label">Company</span>
-                  <input
-                    className="field-input field-sm"
-                    value={exp.company}
-                    onChange={(e) => updateExperience(exp.id, { company: e.target.value })}
-                  />
-                </label>
-                <label className="field-group">
-                  <span className="field-label">Location</span>
-                  <input
-                    className="field-input field-sm"
-                    value={exp.location ?? ''}
-                    onChange={(e) => updateExperience(exp.id, { location: e.target.value || null })}
-                  />
-                </label>
-                <div className="grid-2-tight">
-                  <label className="field-group">
-                    <span className="field-label">Start</span>
+              </label>
+            </div>
+
+            <div className="item-list">
+              {cv.header.links.map((link, idx) => (
+                <div key={idx} className="editor-card">
+                  <div className="editor-card-top">
+                    <span className="card-kicker">{link.label || `Link ${idx + 1}`}</span>
+                    <div className="mini-actions">
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        disabled={idx === 0}
+                        onClick={() => moveHeaderLink(idx, -1)}
+                        aria-label="Move link up"
+                      >
+                        <ArrowUp size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        disabled={idx === cv.header.links.length - 1}
+                        onClick={() => moveHeaderLink(idx, 1)}
+                        aria-label="Move link down"
+                      >
+                        <ArrowDown size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn icon-btn-danger"
+                        onClick={() => removeHeaderLink(idx)}
+                        aria-label="Delete link"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="grid-2">
                     <input
                       className="field-input field-sm"
-                      placeholder="2025"
-                      value={exp.start_date ?? ''}
-                      onChange={(e) =>
-                        updateExperience(exp.id, { start_date: e.target.value || null })
-                      }
+                      placeholder="Label (LinkedIn)"
+                      value={link.label}
+                      onChange={(e) => updateHeaderLink(idx, { label: e.target.value })}
                     />
-                  </label>
-                  <label className="field-group">
-                    <span className="field-label">End</span>
                     <input
                       className="field-input field-sm"
-                      placeholder="Present"
-                      value={exp.end_date ?? ''}
-                      onChange={(e) =>
-                        updateExperience(exp.id, { end_date: e.target.value || null })
-                      }
+                      placeholder="Display text"
+                      value={link.display}
+                      onChange={(e) => updateHeaderLink(idx, { display: e.target.value })}
                     />
-                  </label>
-                </div>
-              </div>
-              <BulletListEditor
-                label="Bullets (target ≤ 22 words each)"
-                bullets={exp.bullets}
-                onChange={(bullets) => updateExperience(exp.id, { bullets })}
-              />
-            </div>
-          ))}
-        </div>
-      </SectionAccordion>
-
-      {/* 8. LANGUAGES KNOWN */}
-      <SectionAccordion
-        title="Languages Known"
-        countLabel={`${cv.languages_known.filter((l) => l.included).length}/${cv.languages_known.length}`}
-        open={activeSection === 'languages'}
-        onToggle={() => toggleSection('languages')}
-        onAdd={() => {
-          addLanguage();
-          setActiveSection('languages');
-        }}
-      >
-        <div className="item-list">
-          {cv.languages_known.map((lang, idx) => (
-            <div key={lang.id} className={`editor-card ${lang.included ? '' : 'is-off'}`}>
-              <div className="lang-edit-row">
-                <input
-                  type="checkbox"
-                  checked={lang.included}
-                  onChange={() => updateLanguage(lang.id, { included: !lang.included })}
-                />
-                <input
-                  className="field-input field-sm"
-                  placeholder="Language"
-                  value={lang.name}
-                  onChange={(e) => updateLanguage(lang.id, { name: e.target.value })}
-                />
-                <input
-                  className="field-input field-sm"
-                  placeholder="Proficiency"
-                  value={lang.proficiency ?? ''}
-                  onChange={(e) =>
-                    updateLanguage(lang.id, { proficiency: e.target.value || null })
-                  }
-                />
-                <MoveDeleteBar
-                  index={idx}
-                  length={cv.languages_known.length}
-                  onMove={(dir) => moveLanguage(idx, dir)}
-                  onDelete={() => removeLanguage(lang.id)}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
-      </SectionAccordion>
-
-      {/* 9. CUSTOM EXTRA SECTIONS */}
-      <SectionAccordion
-        title="Custom Sections"
-        countLabel={`${cv.extra_sections.filter((s) => s.included).length}/${cv.extra_sections.length}`}
-        open={activeSection === 'extras'}
-        onToggle={() => toggleSection('extras')}
-        onAdd={() => {
-          addExtraSection();
-          setActiveSection('extras');
-        }}
-        addLabel="Section"
-      >
-        <div className="item-list">
-          {cv.extra_sections.map((sec, sIdx) => (
-            <div key={sec.id} className={`editor-card ${sec.included ? '' : 'is-off'}`}>
-              <div className="editor-card-top">
-                <label className="toggle-header">
-                  <input
-                    type="checkbox"
-                    checked={sec.included}
-                    onChange={() => updateExtraSection(sec.id, { included: !sec.included })}
-                  />
-                  <span className="toggle-name">{sec.heading || 'SECTION'}</span>
-                </label>
-                <MoveDeleteBar
-                  index={sIdx}
-                  length={cv.extra_sections.length}
-                  onMove={(dir) => moveExtraSection(sIdx, dir)}
-                  onDelete={() => removeExtraSection(sec.id)}
-                />
-              </div>
-              <label className="field-group">
-                <span className="field-label">Heading</span>
-                <input
-                  className="field-input field-sm"
-                  value={sec.heading}
-                  onChange={(e) =>
-                    updateExtraSection(sec.id, { heading: e.target.value.toUpperCase() })
-                  }
-                />
-              </label>
-
-              <div className="sub-section-head">
-                <span className="field-label">Items ({sec.items.length})</span>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-xs"
-                  onClick={() => addExtraSectionItem(sec.id)}
-                >
-                  <Plus size={12} />
-                  Add Item
-                </button>
-              </div>
-              <div className="item-list">
-                {sec.items.map((item, iIdx) => (
-                  <div key={item.id} className={`nested-card ${item.included ? '' : 'is-off'}`}>
-                    <div className="editor-card-top">
-                      <label className="toggle-header">
-                        <input
-                          type="checkbox"
-                          checked={item.included}
-                          onChange={() =>
-                            updateExtraSectionItem(sec.id, item.id, {
-                              included: !item.included,
-                            })
-                          }
-                        />
-                        <span className="card-kicker">{item.title || 'Item'}</span>
-                      </label>
-                      <MoveDeleteBar
-                        index={iIdx}
-                        length={sec.items.length}
-                        onMove={(dir) => moveExtraSectionItem(sec.id, iIdx, dir)}
-                        onDelete={() => removeExtraSectionItem(sec.id, item.id)}
-                      />
-                    </div>
-                    <div className="grid-2">
-                      <input
-                        className="field-input field-sm grid-span-2"
-                        placeholder="Title"
-                        value={item.title}
-                        onChange={(e) =>
-                          updateExtraSectionItem(sec.id, item.id, { title: e.target.value })
-                        }
-                      />
-                      <input
-                        className="field-input field-sm"
-                        placeholder="Subtitle (optional)"
-                        value={item.subtitle ?? ''}
-                        onChange={(e) =>
-                          updateExtraSectionItem(sec.id, item.id, {
-                            subtitle: e.target.value || null,
-                          })
-                        }
-                      />
-                      <input
-                        className="field-input field-sm"
-                        placeholder="Date (optional)"
-                        value={item.date ?? ''}
-                        onChange={(e) =>
-                          updateExtraSectionItem(sec.id, item.id, {
-                            date: e.target.value || null,
-                          })
-                        }
-                      />
-                      <input
-                        className="field-input field-sm grid-span-2"
-                        placeholder="URL (optional)"
-                        value={item.url ?? ''}
-                        onChange={(e) =>
-                          updateExtraSectionItem(sec.id, item.id, {
-                            url: e.target.value || null,
-                          })
-                        }
-                      />
-                    </div>
-                    <BulletListEditor
-                      label="Details (optional)"
-                      bullets={item.details}
-                      maxWords={0}
-                      placeholder="Add detail..."
-                      onChange={(details) =>
-                        updateExtraSectionItem(sec.id, item.id, { details })
-                      }
+                    <input
+                      className="field-input field-sm grid-span-2"
+                      placeholder="https://..."
+                      value={link.url}
+                      onChange={(e) => updateHeaderLink(idx, { url: e.target.value })}
                     />
                   </div>
-                ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* UNIFIED SECTIONS (Every section under header supports 3-level tree, 1/2 col folding, page break) */}
+      {cv.sections.map((section, sIdx) => {
+        const isOpen = activeSectionId === section.id;
+        const isTwoCol =
+          section.layout.columns >= 2 || section.layout.display === 'two_column_list';
+        const visibleCount = section.nodes.filter((n) => n.included).length;
+
+        return (
+          <section
+            key={section.id}
+            className={`accordion-card ${isOpen ? 'is-open' : ''} ${
+              section.included ? '' : 'is-off'
+            }`}
+          >
+            <div className="accordion-head">
+              <button
+                type="button"
+                className="accordion-toggle"
+                onClick={() => setActiveSectionId(isOpen ? '' : section.id)}
+              >
+                {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                <input
+                  type="checkbox"
+                  checked={section.included}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={() => updateSection(section.id, { included: !section.included })}
+                  title="Show/hide section"
+                />
+                <span className="accordion-title">{section.heading}</span>
+                <span className="count-pill">
+                  {visibleCount}/{section.nodes.length}
+                </span>
+              </button>
+
+              <div className="mini-actions">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={sIdx === 0}
+                  onClick={() => moveSection(section.id, -1)}
+                  title="Move section up"
+                  aria-label="Move section up"
+                >
+                  <ArrowUp size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  disabled={sIdx === cv.sections.length - 1}
+                  onClick={() => moveSection(section.id, 1)}
+                  title="Move section down"
+                  aria-label="Move section down"
+                >
+                  <ArrowDown size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn icon-btn-danger"
+                  onClick={() => removeSection(section.id)}
+                  title="Delete section"
+                  aria-label="Delete section"
+                >
+                  <Trash2 size={13} />
+                </button>
               </div>
             </div>
-          ))}
-        </div>
-      </SectionAccordion>
+
+            {isOpen && (
+              <div className="accordion-body">
+                <div className="grid-2">
+                  <label className="field-group">
+                    <span className="field-label">Heading</span>
+                    <input
+                      className="field-input field-sm"
+                      value={section.heading}
+                      onChange={(e) =>
+                        updateSection(section.id, { heading: e.target.value.toUpperCase() })
+                      }
+                    />
+                  </label>
+                  <label className="field-group">
+                    <span className="field-label">Type</span>
+                    <select
+                      className="field-input field-sm"
+                      value={section.kind}
+                      onChange={(e) =>
+                        updateSection(section.id, { kind: e.target.value as SectionKind })
+                      }
+                    >
+                      {SECTION_KIND_OPTIONS.map((opt) => (
+                        <option key={opt.kind} value={opt.kind}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                {/* Layout toggles: 1/2 col folding + paragraph + manual page break */}
+                <div className="section-layout-row">
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${isTwoCol ? 'btn-primary' : 'btn-ghost'}`}
+                    onClick={() =>
+                      updateSectionLayout(section.id, {
+                        columns: isTwoCol ? 1 : 2,
+                        display: isTwoCol ? 'bullet_list' : 'two_column_list',
+                      })
+                    }
+                  >
+                    <Columns2 size={12} />
+                    {isTwoCol ? '2 Columns' : '1 Column'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${
+                      section.layout.page_break_before ? 'btn-primary' : 'btn-ghost'
+                    }`}
+                    onClick={() =>
+                      updateSectionLayout(section.id, {
+                        page_break_before: !section.layout.page_break_before,
+                      })
+                    }
+                  >
+                    <Scissors size={12} />
+                    Page Break
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${
+                      section.layout.display === 'paragraph' ? 'btn-primary' : 'btn-ghost'
+                    }`}
+                    onClick={() =>
+                      updateSectionLayout(section.id, {
+                        display:
+                          section.layout.display === 'paragraph' ? 'bullet_list' : 'paragraph',
+                        columns: 1,
+                      })
+                    }
+                  >
+                    {section.layout.display === 'paragraph' ? 'Paragraph' : 'List'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    style={{ marginLeft: 'auto' }}
+                    onClick={() =>
+                      addNode(section.id, null, {
+                        kind:
+                          section.kind === 'projects'
+                            ? 'project'
+                            : section.kind === 'experience'
+                              ? 'role'
+                              : section.kind === 'education'
+                                ? 'education'
+                                : section.kind === 'skills'
+                                  ? 'group'
+                                  : section.kind === 'certifications'
+                                    ? 'cert'
+                                    : section.kind === 'languages'
+                                      ? 'language'
+                                      : 'entry',
+                        label: section.kind === 'about' ? null : 'New Entry',
+                        text: '',
+                      })
+                    }
+                  >
+                    <Plus size={12} />
+                    Entry
+                  </button>
+                </div>
+
+                {section.nodes.length === 0 ? (
+                  <p className="panel-hint">No entries yet. Tap <strong>+ Entry</strong> above.</p>
+                ) : (
+                  <div className="tree-list">
+                    {section.nodes.map((node, nIdx) => (
+                      <TreeNodeEditor
+                        key={node.id}
+                        sectionId={section.id}
+                        node={node}
+                        depth={0}
+                        index={nIdx}
+                        siblingCount={section.nodes.length}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        );
+      })}
+
+      <button
+        type="button"
+        className="btn btn-ghost"
+        style={{ width: '100%' }}
+        onClick={() => addSection('NEW SECTION', 'custom')}
+      >
+        <Plus size={14} />
+        Add New Section
+      </button>
     </div>
   );
 }

@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 
 use axum::{
     http::{HeaderValue, Method},
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
     let config = AppConfig::from_env();
     let pool = db::init_pool(&config.database_url).await?;
     let http = reqwest::Client::builder()
-        .user_agent("cv-builder/0.1")
+        .user_agent("cv-builder/0.2")
         .build()?;
 
     let cors = CorsLayer::new()
@@ -73,6 +73,7 @@ async fn main() -> anyhow::Result<()> {
         .allow_methods([
             Method::GET,
             Method::POST,
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
             Method::OPTIONS,
@@ -95,6 +96,16 @@ async fn main() -> anyhow::Result<()> {
             get(routes::profile::list_extras).post(routes::profile::create_extra),
         )
         .route("/api/extras/{id}", delete(routes::profile::delete_extra))
+        .route(
+            "/api/contributions",
+            get(routes::contributions::list_contributions)
+                .post(routes::contributions::create_contribution),
+        )
+        .route(
+            "/api/contributions/{id}",
+            put(routes::contributions::update_contribution)
+                .delete(routes::contributions::delete_contribution),
+        )
         .route("/api/github/repos", get(routes::github::list_repos))
         .route("/api/github/sync", post(routes::github::sync_repos))
         .route(
@@ -102,6 +113,7 @@ async fn main() -> anyhow::Result<()> {
             patch(routes::github::update_repo_eligibility),
         )
         .route("/api/tailor", post(routes::generate::tailor_cv))
+        .route("/api/ai/edit", post(routes::generate::ai_edit))
         .route("/api/tailor/history", get(routes::generate::list_history))
         .route(
             "/api/tailor/history/{id}",

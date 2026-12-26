@@ -4,8 +4,8 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     models::{
-        AtsReport, CachedGithubRepo, CreateExtraRequest, CvDocument, ExtraEntry,
-        TailoredCvHistoryItem,
+        parse_cv_json_lossless, AtsReport, CachedGithubRepo, ContributionEntry, CreateExtraRequest,
+        CvDocument, ExtraEntry, TailoredCvHistoryItem, UpsertContributionRequest,
     },
 };
 
@@ -31,7 +31,7 @@ pub async fn get_base_cv(pool: &SqlitePool) -> AppResult<Option<CvDocument>> {
     match row {
         Some(row) => {
             let json: String = row.get("document_json");
-            let doc: CvDocument = serde_json::from_str(&json)?;
+            let doc = parse_cv_json_lossless(&json)?;
             Ok(Some(doc))
         }
         None => Ok(None),
@@ -61,6 +61,10 @@ pub async fn upsert_base_cv(
 
     Ok(())
 }
+
+// =========================================================================
+// Extras Bank CRUD
+// =========================================================================
 
 pub async fn list_extras(pool: &SqlitePool, heading: Option<&str>) -> AppResult<Vec<ExtraEntry>> {
     let rows = match heading {
@@ -145,6 +149,170 @@ pub async fn delete_extra(pool: &SqlitePool, id: &str) -> AppResult<bool> {
     Ok(res.rows_affected() > 0)
 }
 
+// =========================================================================
+// Contributions / Evidence Vault CRUD
+// =========================================================================
+
+pub async fn list_contributions(
+    pool: &SqlitePool,
+    category: Option<&str>,
+) -> AppResult<Vec<ContributionEntry>> {
+    let rows = match category {
+        Some(cat) if !cat.trim().is_empty() && cat != "all" => {
+            sqlx::query(
+                r#"
+                SELECT id, title, category, summary, highlights_json, tags_json, url, date,
+                       eligible, created_at, updated_at
+                FROM contributions
+                WHERE LOWER(category) = LOWER(?1)
+                ORDER BY updated_at DESC
+                "#,
+            )
+            .bind(cat)
+            .fetch_all(pool)
+            .await?
+        }
+        _ => {
+            sqlx::query(
+                r#"
+                SELECT id, title, category, summary, highlights_json, tags_json, url, date,
+                       eligible, created_at, updated_at
+                FROM contributions
+                ORDER BY updated_at DESC
+                "#,
+            )
+            .fetch_all(pool)
+            .await?
+        }
+    };
+
+    Ok(rows.into_iter().map(row_to_contribution).collect())
+}
+
+pub async fn create_contribution(
+    pool: &SqlitePool,
+    req: &UpsertContributionRequest,
+) -> AppResult<ContributionEntry> {
+    let id = Uuid::new_v4().to_string();
+    let highlights_json = serde_json::to_string(&req.highlights)?;
+    let tags_json = serde_json::to_string(&req.tags)?;
+    let eligible = if req.eligible.unwrap_or(true) { 1_i64 } else { 0_i64 };
+
+    sqlx::query(
+        r#"
+        INSERT INTO contributions (
+            id, title, category, summary, highlights_json, tags_json, url, date,
+            eligible, created_at, updated_at
+        )
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, datetime('now'), datetime('now'))
+        "#,
+    )
+    .bind(&id)
+    .bind(req.title.trim())
+    .bind(req.category.trim())
+    .bind(req.summary.trim())
+    .bind(highlights_json)
+    .bind(tags_json)
+    .bind(&req.url)
+    .bind(&req.date)
+    .bind(eligible)
+    .execute(pool)
+    .await?;
+
+    let row = sqlx::query(
+        r#"
+        SELECT id, title, category, summary, highlights_json, tags_json, url, date,
+               eligible, created_at, updated_at
+        FROM contributions
+        WHERE id = ?1
+        "#,
+    )
+    .bind(&id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(row_to_contribution(row))
+}
+
+pub async fn update_contribution(
+    pool: &SqlitePool,
+    id: &str,
+    req: &UpsertContributionRequest,
+) -> AppResult<Option<ContributionEntry>> {
+    let highlights_json = serde_json::to_string(&req.highlights)?;
+    let tags_json = serde_json::to_string(&req.tags)?;
+    let eligible = if req.eligible.unwrap_or(true) { 1_i64 } else { 0_i64 };
+
+    let res = sqlx::query(
+        r#"
+        UPDATE contributions
+        SET title = ?2, category = ?3, summary = ?4, highlights_json = ?5,
+            tags_json = ?6, url = ?7, date = ?8, eligible = ?9,
+            updated_at = datetime('now')
+        WHERE id = ?1
+        "#,
+    )
+    .bind(id)
+    .bind(req.title.trim())
+    .bind(req.category.trim())
+    .bind(req.summary.trim())
+    .bind(highlights_json)
+    .bind(tags_json)
+    .bind(&req.url)
+    .bind(&req.date)
+    .bind(eligible)
+    .execute(pool)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+
+    let row = sqlx::query(
+        r#"
+        SELECT id, title, category, summary, highlights_json, tags_json, url, date,
+               eligible, created_at, updated_at
+        FROM contributions
+        WHERE id = ?1
+        "#,
+    )
+    .bind(id)
+    .fetch_one(pool)
+    .await?;
+
+    Ok(Some(row_to_contribution(row)))
+}
+
+pub async fn delete_contribution(pool: &SqlitePool, id: &str) -> AppResult<bool> {
+    let res = sqlx::query("DELETE FROM contributions WHERE id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
+}
+
+fn row_to_contribution(row: sqlx::sqlite::SqliteRow) -> ContributionEntry {
+    let highlights_json: String = row.get("highlights_json");
+    let tags_json: String = row.get("tags_json");
+    ContributionEntry {
+        id: row.get("id"),
+        title: row.get("title"),
+        category: row.get("category"),
+        summary: row.get("summary"),
+        highlights: serde_json::from_str(&highlights_json).unwrap_or_default(),
+        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        url: row.get("url"),
+        date: row.get("date"),
+        eligible: row.get::<i64, _>("eligible") != 0,
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    }
+}
+
+// =========================================================================
+// GitHub Repo Cache
+// =========================================================================
+
 pub async fn list_github_repos(pool: &SqlitePool) -> AppResult<Vec<CachedGithubRepo>> {
     let rows = sqlx::query(
         r#"
@@ -182,7 +350,6 @@ pub async fn list_github_repos_for_user(
     Ok(rows.into_iter().map(row_to_github_repo).collect())
 }
 
-/// Returns true if the user has cached GitHub repos fetched within the last 24 hours.
 pub async fn is_github_cache_fresh(pool: &SqlitePool, username: &str) -> AppResult<bool> {
     let row = sqlx::query(
         r#"
@@ -200,10 +367,7 @@ pub async fn is_github_cache_fresh(pool: &SqlitePool, username: &str) -> AppResu
     Ok(count > 0)
 }
 
-pub async fn upsert_github_repos(
-    pool: &SqlitePool,
-    repos: &[CachedGithubRepo],
-) -> AppResult<()> {
+pub async fn upsert_github_repos(pool: &SqlitePool, repos: &[CachedGithubRepo]) -> AppResult<()> {
     let mut tx = pool.begin().await?;
 
     for repo in repos {
@@ -285,6 +449,10 @@ pub async fn set_github_repo_eligible(
     Ok(Some(row_to_github_repo(row)))
 }
 
+// =========================================================================
+// Tailored CV History
+// =========================================================================
+
 pub async fn save_tailored_cv(
     pool: &SqlitePool,
     job_description: &str,
@@ -321,7 +489,10 @@ pub async fn save_tailored_cv(
     Ok(id)
 }
 
-pub async fn list_tailored_cvs(pool: &SqlitePool, limit: i64) -> AppResult<Vec<TailoredCvHistoryItem>> {
+pub async fn list_tailored_cvs(
+    pool: &SqlitePool,
+    limit: i64,
+) -> AppResult<Vec<TailoredCvHistoryItem>> {
     let rows = sqlx::query(
         r#"
         SELECT id, job_title, company, job_description, document_json,
@@ -339,7 +510,7 @@ pub async fn list_tailored_cvs(pool: &SqlitePool, limit: i64) -> AppResult<Vec<T
     for row in rows {
         let doc_json: String = row.get("document_json");
         let report_json: String = row.get("ats_report_json");
-        let Ok(document) = serde_json::from_str::<CvDocument>(&doc_json) else {
+        let Ok(document) = parse_cv_json_lossless(&doc_json) else {
             continue;
         };
         let Ok(ats_report) = serde_json::from_str::<AtsReport>(&report_json) else {

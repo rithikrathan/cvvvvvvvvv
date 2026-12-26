@@ -1,11 +1,14 @@
 import { Check, Plus, RefreshCw, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
+import { EMPTY_NODE_META } from '../../data/mockCv';
 import { useCvStore } from '../../store/useCvStore';
 import type { CachedGithubRepo } from '../../types/CachedGithubRepo';
 
 export function GithubTab() {
-  const addProject = useCvStore((s) => s.addProject);
+  const cv = useCvStore((s) => s.cv);
+  const addNode = useCvStore((s) => s.addNode);
+  const addSection = useCvStore((s) => s.addSection);
   const jumpToSection = useCvStore((s) => s.jumpToSection);
   const settings = useCvStore((s) => s.settings);
   const selectedRepoIds = useCvStore((s) => s.selectedRepoIds);
@@ -62,15 +65,27 @@ export function GithubTab() {
   };
 
   const handleInsertRepo = (repo: CachedGithubRepo) => {
-    addProject({
-      name: repo.name,
-      url: repo.html_url,
-      description: repo.description ?? 'Public GitHub project.',
-      tech_stack: repo.languages.length > 0 ? repo.languages : repo.language ? [repo.language] : [],
+    let projSec = cv.sections.find((s) => s.kind === 'projects');
+    if (!projSec) {
+      addSection('PROJECTS', 'projects');
+      projSec = useCvStore.getState().cv.sections.find((s) => s.kind === 'projects');
+    }
+    if (!projSec) return;
+
+    addNode(projSec.id, null, {
+      kind: 'project',
+      label: repo.name,
+      text: repo.description ?? 'Public GitHub project.',
       source: 'github',
       included: true,
+      meta: {
+        ...EMPTY_NODE_META,
+        url: repo.html_url,
+        tech_stack: repo.languages.length > 0 ? repo.languages : repo.language ? [repo.language] : [],
+      },
+      children: [],
     });
-    jumpToSection('projects');
+    jumpToSection(projSec.id);
   };
 
   const filtered = repos.filter((r) => {
@@ -90,7 +105,7 @@ export function GithubTab() {
         <h3 className="panel-title">GitHub Repo Cache</h3>
         <p className="panel-hint">
           Syncs public non-fork repos, languages, topics, and capped (~1,500 chars) README excerpts
-          into SQLite (24h TTL). Pin repos to force-include them in JD tailoring.
+          into SQLite (24h TTL). Pin repos to force-include them in AI edits.
         </p>
         <div className="form-stack">
           <div className="inline-add-row">
@@ -141,10 +156,7 @@ export function GithubTab() {
           </div>
         )}
         {filtered.length === 0 ? (
-          <p className="panel-hint">
-            No cached repos yet. Click <strong>Sync</strong> above with the Rust backend running to
-            pull public repos from GitHub.
-          </p>
+          <p className="panel-hint">No cached repos yet. Click Sync with the backend running.</p>
         ) : (
           <div className="item-list">
             {filtered.map((repo) => {
@@ -153,7 +165,7 @@ export function GithubTab() {
               return (
                 <div key={repo.id} className={`editor-card ${repo.eligible ? '' : 'is-off'}`}>
                   <div className="editor-card-top">
-                    <label className="toggle-header" title="Include in automatic JD pre-filtering">
+                    <label className="toggle-header" title="Include in AI pre-filtering">
                       <input
                         type="checkbox"
                         checked={repo.eligible}
@@ -166,7 +178,6 @@ export function GithubTab() {
                         type="button"
                         className={`btn btn-xs ${pinned ? 'btn-primary' : 'btn-ghost'}`}
                         onClick={() => toggleSelectedRepoId(repo.id)}
-                        title="Pin repo for the next JD tailor run"
                       >
                         {pinned && <Check size={11} />}
                         {pinned ? 'Pinned' : 'Pin'}

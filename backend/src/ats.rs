@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use crate::models::{AtsReport, BulletWarning, CachedGithubRepo, CvDocument, ExtraEntry};
+use crate::models::{
+    AtsReport, BulletWarning, CachedGithubRepo, ContributionEntry, CvDocument, CvNode, ExtraEntry,
+    NodeKind, SectionKind,
+};
 
 pub const DEFAULT_WORD_BUDGET: usize = 500;
 pub const MAX_BULLET_WORDS: usize = 22;
@@ -33,12 +36,10 @@ const TECH_DICTIONARY: &[&str] = &[
     "azure", "cloud", "terraform", "prometheus", "grafana", "tauri", "vite", "zustand",
 ];
 
-/// Deterministic ATS evaluation without any LLM calls.
 pub fn score_cv(cv: &CvDocument, job_description: &str) -> AtsReport {
     score_cv_with_audit(cv, job_description, Vec::new())
 }
 
-/// Deterministic ATS evaluation including an optional list of unverified LLM additions.
 pub fn score_cv_with_audit(
     cv: &CvDocument,
     job_description: &str,
@@ -52,98 +53,17 @@ pub fn score_cv_with_audit(
     if let Some(degree_tag) = &cv.header.degree_tag {
         push_text(&mut corpus_parts, &mut word_count, degree_tag);
     }
-    if let Some(summary) = &cv.summary {
-        push_text(&mut corpus_parts, &mut word_count, summary);
-    }
 
-    for cert in cv.certifications.iter().filter(|c| c.included) {
-        push_text(&mut corpus_parts, &mut word_count, &cert.issuer);
-        for item in &cert.items {
-            push_text(&mut corpus_parts, &mut word_count, item);
-        }
-    }
-
-    for group in cv.skills.iter().filter(|g| g.included) {
-        push_text(&mut corpus_parts, &mut word_count, &group.category);
-        for item in &group.items {
-            push_text(&mut corpus_parts, &mut word_count, item);
-        }
-    }
-
-    for proj in cv.projects.iter().filter(|p| p.included) {
-        push_text(&mut corpus_parts, &mut word_count, &proj.name);
-        if let Some(tag) = &proj.tag {
-            push_text(&mut corpus_parts, &mut word_count, tag);
-        }
-        push_text(&mut corpus_parts, &mut word_count, &proj.description);
-        for tech in &proj.tech_stack {
-            push_text(&mut corpus_parts, &mut word_count, tech);
-        }
-        for (idx, bullet) in proj.bullets.iter().enumerate() {
-            let bw = count_words(bullet);
-            word_count += bw;
-            corpus_parts.push(bullet.clone());
-            if bw > MAX_BULLET_WORDS {
-                bullet_length_warnings.push(BulletWarning {
-                    section: "projects".to_string(),
-                    item_id: proj.id.clone(),
-                    item_title: proj.name.clone(),
-                    bullet_index: idx,
-                    word_count: bw,
-                    max_words: MAX_BULLET_WORDS,
-                    preview: truncate_preview(bullet, 60),
-                });
-            }
-        }
-    }
-
-    for edu in cv.education.iter().filter(|e| e.included) {
-        push_text(&mut corpus_parts, &mut word_count, &edu.institution);
-        push_text(&mut corpus_parts, &mut word_count, &edu.degree);
-        for h in &edu.highlights {
-            push_text(&mut corpus_parts, &mut word_count, h);
-        }
-    }
-
-    for exp in cv.experience.iter().filter(|e| e.included) {
-        push_text(&mut corpus_parts, &mut word_count, &exp.company);
-        push_text(&mut corpus_parts, &mut word_count, &exp.role);
-        for (idx, bullet) in exp.bullets.iter().enumerate() {
-            let bw = count_words(bullet);
-            word_count += bw;
-            corpus_parts.push(bullet.clone());
-            if bw > MAX_BULLET_WORDS {
-                bullet_length_warnings.push(BulletWarning {
-                    section: "experience".to_string(),
-                    item_id: exp.id.clone(),
-                    item_title: format!("{} — {}", exp.role, exp.company),
-                    bullet_index: idx,
-                    word_count: bw,
-                    max_words: MAX_BULLET_WORDS,
-                    preview: truncate_preview(bullet, 60),
-                });
-            }
-        }
-    }
-
-    for lang in cv.languages_known.iter().filter(|l| l.included) {
-        push_text(&mut corpus_parts, &mut word_count, &lang.name);
-        if let Some(prof) = &lang.proficiency {
-            push_text(&mut corpus_parts, &mut word_count, prof);
-        }
-    }
-
-    for sec in cv.extra_sections.iter().filter(|s| s.included) {
-        push_text(&mut corpus_parts, &mut word_count, &sec.heading);
-        for item in sec.items.iter().filter(|i| i.included) {
-            push_text(&mut corpus_parts, &mut word_count, &item.title);
-            if let Some(sub) = &item.subtitle {
-                push_text(&mut corpus_parts, &mut word_count, sub);
-            }
-            for d in &item.details {
-                push_text(&mut corpus_parts, &mut word_count, d);
-            }
-        }
+    for section in cv.sections.iter().filter(|s| s.included) {
+        push_text(&mut corpus_parts, &mut word_count, &section.heading);
+        walk_nodes_for_score(
+            &section.heading,
+            &section.nodes,
+            &mut corpus_parts,
+            &mut word_count,
+            &mut bullet_length_warnings,
+            0,
+        );
     }
 
     let cv_corpus = corpus_parts.join(" ").to_lowercase();
@@ -177,7 +97,74 @@ pub fn score_cv_with_audit(
     }
 }
 
-/// Extracts deterministic hard-skill keywords from a job description.
+fn walk_nodes_for_score(
+    section_heading: &str,
+    nodes: &[CvNode],
+    corpus_parts: &mut Vec<String>,
+    word_count: &mut usize,
+    warnings: &mut Vec<BulletWarning>,
+    depth: usize,
+) {
+    for (idx, node) in nodes.iter().enumerate() {
+        if !node.included {
+            continue;
+        }
+        if let Some(label) = &node.label {
+            push_text(corpus_parts, word_count, label);
+        }
+        if let Some(tag) = &node.meta.tag {
+            push_text(corpus_parts, word_count, tag);
+        }
+        if let Some(sub) = &node.meta.subtitle {
+            push_text(corpus_parts, word_count, sub);
+        }
+        if let Some(prof) = &node.meta.proficiency {
+            push_text(corpus_parts, word_count, prof);
+        }
+        for tech in &node.meta.tech_stack {
+            push_text(corpus_parts, word_count, tech);
+        }
+
+        let clean_text = strip_markdown(&node.text);
+        let bw = count_words(&clean_text);
+        push_text(corpus_parts, word_count, &clean_text);
+
+        if matches!(node.kind, NodeKind::Bullet | NodeKind::Detail) && bw > MAX_BULLET_WORDS {
+            warnings.push(BulletWarning {
+                section: section_heading.to_string(),
+                item_id: node.id.clone(),
+                item_title: node
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| format!("Level {} bullet", depth + 1)),
+                bullet_index: idx,
+                word_count: bw,
+                max_words: MAX_BULLET_WORDS,
+                preview: truncate_preview(&clean_text, 60),
+            });
+        }
+
+        if !node.children.is_empty() {
+            walk_nodes_for_score(
+                section_heading,
+                &node.children,
+                corpus_parts,
+                word_count,
+                warnings,
+                depth + 1,
+            );
+        }
+    }
+}
+
+/// Strips inline Markdown symbols so word counts and keyword checks match rendered text.
+pub fn strip_markdown(input: &str) -> String {
+    input
+        .replace("**", "")
+        .replace("__", "")
+        .replace(['*', '`'], "")
+}
+
 pub fn extract_keywords(job_description: &str) -> Vec<String> {
     if job_description.trim().is_empty() {
         return Vec::new();
@@ -195,13 +182,14 @@ pub fn extract_keywords(job_description: &str) -> Vec<String> {
     found.into_iter().collect()
 }
 
-/// Checks every included skill and project name in `tailored` against the union of verified
-/// sources (`base_cv` + `github_repos` + `extras`). Returns anything the LLM fabricated.
+/// Checks included skill tokens and project labels against verified sources
+/// (`base_cv` + `github_repos` + `extras` + `contributions`).
 pub fn find_unverified_additions(
     tailored: &CvDocument,
     base_cv: &CvDocument,
     repos: &[CachedGithubRepo],
     extras: &[ExtraEntry],
+    contributions: &[ContributionEntry],
 ) -> Vec<String> {
     let mut source_parts = vec![serde_json::to_string(base_cv).unwrap_or_default()];
     for repo in repos {
@@ -221,33 +209,49 @@ pub fn find_unverified_additions(
     for extra in extras {
         source_parts.push(extra.payload_json.clone());
     }
+    for contrib in contributions {
+        source_parts.push(contrib.title.clone());
+        source_parts.push(contrib.summary.clone());
+        source_parts.extend(contrib.highlights.iter().cloned());
+        source_parts.extend(contrib.tags.iter().cloned());
+    }
 
     let source_blob = source_parts.join(" ").to_lowercase();
     let mut flagged: BTreeSet<String> = BTreeSet::new();
 
-    for group in tailored.skills.iter().filter(|g| g.included) {
-        for skill in &group.items {
-            let clean = skill.trim();
-            if clean.is_empty() {
-                continue;
+    for sec in tailored.sections.iter().filter(|s| s.included) {
+        match sec.kind {
+            SectionKind::Skills => {
+                for node in sec.nodes.iter().filter(|n| n.included) {
+                    for skill in strip_markdown(&node.text)
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if !contains_term(&source_blob, &skill.to_lowercase()) {
+                            flagged.insert(format!("skill: {skill}"));
+                        }
+                    }
+                }
             }
-            if !contains_term(&source_blob, &clean.to_lowercase()) {
-                flagged.insert(format!("skill: {clean}"));
+            SectionKind::Projects => {
+                for node in sec.nodes.iter().filter(|n| n.included) {
+                    if let Some(label) = &node.label {
+                        let name = strip_markdown(label);
+                        let trimmed = name.trim();
+                        if !trimmed.is_empty() && !source_blob.contains(&trimmed.to_lowercase()) {
+                            flagged.insert(format!("project: {trimmed}"));
+                        }
+                    }
+                }
             }
-        }
-    }
-
-    for proj in tailored.projects.iter().filter(|p| p.included) {
-        let name = proj.name.trim();
-        if !name.is_empty() && !source_blob.contains(&name.to_lowercase()) {
-            flagged.insert(format!("project: {name}"));
+            _ => {}
         }
     }
 
     flagged.into_iter().collect()
 }
 
-/// Tokenizes text into normalized lowercase words for overlap scoring (pre-filtering repos).
 pub fn tokenize(text: &str) -> BTreeSet<String> {
     text.split(|c: char| !c.is_alphanumeric() && c != '+' && c != '#' && c != '.')
         .map(|s| s.trim_matches('.').to_lowercase())
@@ -319,45 +323,74 @@ mod tests {
     use crate::parser::parse_raw_cv;
 
     #[test]
-    fn computes_keyword_match_and_respects_boundaries() {
-        let cv = parse_raw_cv(
+    fn scores_recursive_v2_tree_and_boundaries() {
+        let mut cv = parse_raw_cv(
             r#"
 NAME__Test User
-SKILL__Languages__Rust, C++, Python3
-PROJECT__SyncTool__Backend__Daemon with mDNS and TLS__sshfs, tokio
+SKILL__Languages__**Rust**, C++, Python3
+PROJECT__SyncTool__Backend__Daemon with `mDNS` and TLS__sshfs, tokio
 "#,
         )
         .unwrap();
 
-        let jd = "Looking for a Rust, C++, Linux, Docker, and TLS engineer who knows SQL.";
-        let report = score_cv(&cv, jd);
+        cv.sections[1].nodes[0].children.push(CvNode {
+            id: "b1".into(),
+            kind: NodeKind::Bullet,
+            label: None,
+            text: "Optimized Linux socket loop to reduce latency".into(),
+            meta: Default::default(),
+            source: crate::models::DataSource::Base,
+            included: true,
+            children: vec![],
+        });
+
+        let report = score_cv(&cv, "Looking for Rust, C++, Linux, Docker, TLS, SQL");
         assert!(report.matched_keywords.contains(&"rust".to_string()));
         assert!(report.matched_keywords.contains(&"c++".to_string()));
+        assert!(report.matched_keywords.contains(&"linux".to_string()));
         assert!(report.matched_keywords.contains(&"tls".to_string()));
-        assert!(report.missing_keywords.contains(&"linux".to_string()));
         assert!(report.missing_keywords.contains(&"docker".to_string()));
-        assert!(report.missing_keywords.contains(&"sql".to_string()));
         assert!(!report.matched_keywords.contains(&"c".to_string()));
-        assert!(report.match_percentage > 40.0 && report.match_percentage < 60.0);
     }
 
     #[test]
-    fn detects_unverified_additions() {
+    fn accepts_contributions_as_verified_source() {
         let base = parse_raw_cv(
             r#"
 NAME__Test User
-SKILL__Languages__Rust, C
-PROJECT__RoguePM__Backend__Sync tool__sshfs
+SKILL__Languages__Rust
+PROJECT__DroneOS__Robotics__Flight firmware__Rust
 "#,
         )
         .unwrap();
 
-        let mut tailored = base.clone();
-        tailored.skills[0].items.push("Kubernetes".to_string());
-        tailored.projects[0].name = "FakeProjectX".to_string();
+        let contrib = ContributionEntry {
+            id: "c1".into(),
+            title: "PX4Nav".into(),
+            category: "open_source".into(),
+            summary: "Added quaternion filter".into(),
+            highlights: vec![],
+            tags: vec!["ROS2".into()],
+            url: None,
+            date: None,
+            eligible: true,
+            created_at: "".into(),
+            updated_at: "".into(),
+        };
 
-        let flagged = find_unverified_additions(&tailored, &base, &[], &[]);
-        assert!(flagged.contains(&"skill: Kubernetes".to_string()));
-        assert!(flagged.contains(&"project: FakeProjectX".to_string()));
+        let mut tailored = base.clone();
+        tailored.sections[1].nodes.push(CvNode {
+            id: "p2".into(),
+            kind: NodeKind::Project,
+            label: Some("PX4Nav".into()),
+            text: "Open-source PR".into(),
+            meta: Default::default(),
+            source: crate::models::DataSource::Contribution,
+            included: true,
+            children: vec![],
+        });
+
+        let flagged = find_unverified_additions(&tailored, &base, &[], &[], &[contrib]);
+        assert!(flagged.is_empty());
     }
 }

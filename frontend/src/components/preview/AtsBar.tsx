@@ -1,4 +1,12 @@
-import { AlertTriangle, FileDown, Maximize2, Minimize2, RotateCcw, Undo2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  FileDown,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Sparkles,
+  Undo2,
+} from 'lucide-react';
 import { useCvStore } from '../../store/useCvStore';
 import { A4_HEIGHT_PX } from './CvSheet';
 
@@ -18,6 +26,8 @@ export function AtsBar({ onPrint }: AtsBarProps) {
   const historyCount = useCvStore((s) => s.history.length);
   const undo = useCvStore((s) => s.undo);
   const resetCv = useCvStore((s) => s.resetCv);
+  const openAiDrawer = useCvStore((s) => s.openAiDrawer);
+  const pendingAiDiff = useCvStore((s) => s.pendingAiDiff);
 
   const pageCount = Math.max(1, Math.ceil((sheetHeight || A4_HEIGHT_PX) / A4_HEIGHT_PX));
   const hasBulletWarnings = atsReport.bullet_length_warnings.length > 0;
@@ -34,7 +44,7 @@ export function AtsBar({ onPrint }: AtsBarProps) {
               showOverflowAlert ? 'metric-danger' : 'metric-ok'
             }`}
             onClick={() => setPageMode(pageMode === 'single' ? 'multi' : 'single')}
-            title="Click to toggle 1-Page Strict vs Multi-Page A4 mode"
+            title="Toggle 1-Page Strict vs Multi-Page A4 mode"
           >
             {pageCount === 1 ? '1 page' : `${pageCount} pages`} ·{' '}
             {pageMode === 'single' ? 'Strict' : 'Multi'}
@@ -44,7 +54,6 @@ export function AtsBar({ onPrint }: AtsBarProps) {
             className={`metric-pill ${
               pageMode === 'single' && atsReport.over_word_budget ? 'metric-warn' : 'metric-neutral'
             }`}
-            title="Word count"
           >
             {atsReport.word_count}w
           </span>
@@ -65,10 +74,9 @@ export function AtsBar({ onPrint }: AtsBarProps) {
             type="button"
             className="metric-pill metric-btn metric-neutral"
             onClick={() => setPreviewZoom(previewZoom === 'fit' ? 'actual' : 'fit')}
-            title="Toggle Fit Width vs 100% Zoom"
           >
             {previewZoom === 'fit' ? <Maximize2 size={11} /> : <Minimize2 size={11} />}
-            {previewZoom === 'fit' ? 'Zoom 100%' : 'Fit'}
+            {previewZoom === 'fit' ? '100%' : 'Fit'}
           </button>
         </div>
 
@@ -78,8 +86,8 @@ export function AtsBar({ onPrint }: AtsBarProps) {
             className="btn btn-ghost btn-sm"
             disabled={historyCount === 0}
             onClick={undo}
-            title="Undo last edit"
             aria-label="Undo"
+            title="Undo"
           >
             <Undo2 size={14} />
           </button>
@@ -87,14 +95,24 @@ export function AtsBar({ onPrint }: AtsBarProps) {
             type="button"
             className="btn btn-ghost btn-sm"
             onClick={resetCv}
-            title="Reset to uploaded resume"
             aria-label="Reset"
+            title="Reset"
           >
             <RotateCcw size={14} />
           </button>
-          <button type="button" className="btn btn-primary btn-sm" onClick={onPrint}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={onPrint}>
             <FileDown size={14} />
             PDF
+          </button>
+          {/* Dedicated Top-Right AI Button (targets Everything under Header or any Section) */}
+          <button
+            type="button"
+            className="btn btn-ai btn-sm"
+            onClick={() => openAiDrawer('body', null)}
+            title="Ask AI to edit everything under the header or a specific section"
+          >
+            <Sparkles size={14} />
+            {pendingAiDiff ? 'Review AI' : 'AI'}
           </button>
         </div>
       </div>
@@ -103,8 +121,8 @@ export function AtsBar({ onPrint }: AtsBarProps) {
         <div className="ats-alert ats-alert-danger" role="alert">
           <AlertTriangle size={14} />
           <span>
-            <strong>Exceeds 1 page</strong> ({sheetHeight}px / {pageCount} pages). Trim items or
-            switch to <strong>Multi</strong>.
+            <strong>Exceeds 1 page</strong> ({sheetHeight}px / {pageCount} pages). Fold a list to 2
+            cols, trim items, or switch to <strong>Multi</strong>.
           </span>
         </div>
       )}

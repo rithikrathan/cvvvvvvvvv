@@ -1,24 +1,30 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
-import { initialCvDocument } from '../data/mockCv';
+import {
+  EMPTY_NODE_META,
+  ensureV2CvDocument,
+  initialContributions,
+  initialCvDocument,
+} from '../data/mockCv';
+import type { AiEditResponse } from '../types/AiEditResponse';
 import type { AtsReport } from '../types/AtsReport';
-import type { CertificationItem } from '../types/CertificationItem';
-import type { CustomSection } from '../types/CustomSection';
-import type { CustomSectionItem } from '../types/CustomSectionItem';
+import type { ContributionEntry } from '../types/ContributionEntry';
 import type { CvDocument } from '../types/CvDocument';
-import type { EducationItem } from '../types/EducationItem';
-import type { ExperienceItem } from '../types/ExperienceItem';
+import type { CvNode } from '../types/CvNode';
+import type { CvSection } from '../types/CvSection';
 import type { Header } from '../types/Header';
 import type { HealthResponse } from '../types/HealthResponse';
 import type { LinkItem } from '../types/LinkItem';
-import type { ProjectItem } from '../types/ProjectItem';
-import type { SkillGroup } from '../types/SkillGroup';
-import type { SpokenLanguageItem } from '../types/SpokenLanguageItem';
+import type { NodeMeta } from '../types/NodeMeta';
+import type { SectionKind } from '../types/SectionKind';
+import type { SectionLayout } from '../types/SectionLayout';
+import { stripMarkdown } from '../utils/inlineMarkdown';
 
-export type WorkbenchTab = 'edit' | 'tailor' | 'base' | 'github' | 'extras' | 'settings';
+export type WorkbenchTab = 'edit' | 'vault' | 'github' | 'base' | 'settings';
 export type PageMode = 'single' | 'multi';
 export type PreviewZoom = 'fit' | 'actual';
 export type LlmProviderChoice = 'nvidia_nim' | 'gemini' | 'openai_compatible';
+export const MAX_NODE_DEPTH = 3;
 
 export interface UserSettings {
   llmProvider: LlmProviderChoice;
@@ -46,17 +52,6 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   backendUrl: 'http://127.0.0.1:3001',
 };
 
-export type EditorSectionId =
-  | 'header'
-  | 'summary'
-  | 'certifications'
-  | 'skills'
-  | 'projects'
-  | 'education'
-  | 'experience'
-  | 'languages'
-  | 'extras';
-
 const WORD_BUDGET = 500;
 const MAX_BULLET_WORDS = 22;
 
@@ -74,121 +69,141 @@ function moveItem<T>(arr: T[], index: number, direction: -1 | 1): T[] {
 }
 
 export function countWords(text: string): number {
-  const trimmed = text.trim();
-  return trimmed ? trimmed.split(/\s+/).length : 0;
+  const cleaned = stripMarkdown(text).trim();
+  return cleaned ? cleaned.split(/\s+/).length : 0;
 }
 
-export function computeLocalAtsReport(cv: CvDocument, jobDescription = ''): AtsReport {
-  let words = 0;
-  const warnings: AtsReport['bullet_length_warnings'] = [];
+// =========================================================================
+// Recursive tree mutation helpers (immutable, depth <= MAX_NODE_DEPTH)
+// =========================================================================
 
-  words += countWords(cv.header.full_name);
-  if (cv.header.degree_tag) words += countWords(cv.header.degree_tag);
-  if (cv.summary) words += countWords(cv.summary);
+function mapTreeNodes(
+  nodes: CvNode[],
+  targetId: string,
+  fn: (node: CvNode) => CvNode
+): CvNode[] {
+  return nodes.map((node) => {
+    if (node.id === targetId) return fn(node);
+    if (node.children.length === 0) return node;
+    return { ...node, children: mapTreeNodes(node.children, targetId, fn) };
+  });
+}
 
-  for (const cert of cv.certifications) {
-    if (!cert.included) continue;
-    words += countWords(cert.issuer) + cert.items.reduce((sum, item) => sum + countWords(item), 0);
+function removeTreeNode(nodes: CvNode[], targetId: string): CvNode[] {
+  return nodes
+    .filter((n) => n.id !== targetId)
+    .map((n) =>
+      n.children.length ? { ...n, children: removeTreeNode(n.children, targetId) } : n
+    );
+}
+
+function moveTreeNode(nodes: CvNode[], targetId: string, dir: -1 | 1): CvNode[] {
+  const idx = nodes.findIndex((n) => n.id === targetId);
+  if (idx !== -1) return moveItem(nodes, idx, dir);
+  return nodes.map((n) =>
+    n.children.length ? { ...n, children: moveTreeNode(n.children, targetId, dir) } : n
+  );
+}
+
+function indentTreeNode(nodes: CvNode[], targetId: string, depth: number): CvNode[] {
+  const idx = nodes.findIndex((n) => n.id === targetId);
+  if (idx !== -1) {
+    if (idx === 0 || depth + 1 >= MAX_NODE_DEPTH) return nodes;
+    const prev = nodes[idx - 1];
+    const target = nodes[idx];
+    const nextPrev: CvNode = {
+      ...prev,
+      children: [...prev.children, target],
+    };
+    const copy = [...nodes];
+    copy.splice(idx - 1, 2, nextPrev);
+    return copy;
   }
+  return nodes.map((n) =>
+    n.children.length
+      ? { ...n, children: indentTreeNode(n.children, targetId, depth + 1) }
+      : n
+  );
+}
 
-  for (const group of cv.skills) {
-    if (!group.included) continue;
-    words +=
-      countWords(group.category) + group.items.reduce((sum, item) => sum + countWords(item), 0);
-  }
-
-  for (const proj of cv.projects) {
-    if (!proj.included) continue;
-    words +=
-      countWords(proj.name) +
-      countWords(proj.description) +
-      proj.tech_stack.reduce((sum, t) => sum + countWords(t), 0);
-    proj.bullets.forEach((b, idx) => {
-      const bw = countWords(b);
-      words += bw;
-      if (bw > MAX_BULLET_WORDS) {
-        warnings.push({
-          section: 'projects',
-          item_id: proj.id,
-          item_title: proj.name,
-          bullet_index: idx,
-          word_count: bw,
-          max_words: MAX_BULLET_WORDS,
-          preview: b.slice(0, 60),
-        });
-      }
-    });
-  }
-
-  for (const edu of cv.education) {
-    if (!edu.included) continue;
-    words +=
-      countWords(edu.institution) +
-      countWords(edu.degree) +
-      edu.highlights.reduce((sum, h) => sum + countWords(h), 0);
-  }
-
-  for (const exp of cv.experience) {
-    if (!exp.included) continue;
-    words += countWords(exp.company) + countWords(exp.role);
-    exp.bullets.forEach((b, idx) => {
-      const bw = countWords(b);
-      words += bw;
-      if (bw > MAX_BULLET_WORDS) {
-        warnings.push({
-          section: 'experience',
-          item_id: exp.id,
-          item_title: `${exp.role} — ${exp.company}`,
-          bullet_index: idx,
-          word_count: bw,
-          max_words: MAX_BULLET_WORDS,
-          preview: b.slice(0, 60),
-        });
-      }
-    });
-  }
-
-  for (const lang of cv.languages_known) {
-    if (!lang.included) continue;
-    words += countWords(lang.name) + (lang.proficiency ? countWords(lang.proficiency) : 0);
-  }
-
-  for (const sec of cv.extra_sections) {
-    if (!sec.included) continue;
-    words += countWords(sec.heading);
-    for (const item of sec.items) {
-      if (!item.included) continue;
-      words +=
-        countWords(item.title) +
-        (item.subtitle ? countWords(item.subtitle) : 0) +
-        item.details.reduce((sum, d) => sum + countWords(d), 0);
+function outdentTreeNode(nodes: CvNode[], targetId: string): CvNode[] {
+  const result: CvNode[] = [];
+  for (const node of nodes) {
+    const childIdx = node.children.findIndex((c) => c.id === targetId);
+    if (childIdx !== -1) {
+      const target = node.children[childIdx];
+      const remaining = node.children.filter((_, i) => i !== childIdx);
+      result.push({ ...node, children: remaining });
+      result.push(target);
+    } else if (node.children.length > 0) {
+      result.push({ ...node, children: outdentTreeNode(node.children, targetId) });
+    } else {
+      result.push(node);
     }
   }
+  return result;
+}
 
-  // Lightweight client-side keyword preview when a JD is pasted (authoritative scoring lives in Rust)
+// =========================================================================
+// Client-side ATS & word budget fallback
+// =========================================================================
+
+export function computeLocalAtsReport(cv: CvDocument, jobDescription = ''): AtsReport {
+  let words = countWords(cv.header.full_name) + (cv.header.degree_tag ? countWords(cv.header.degree_tag) : 0);
+  const warnings: AtsReport['bullet_length_warnings'] = [];
+
+  const walk = (secHeading: string, nodes: CvNode[], depth: number) => {
+    nodes.forEach((n, idx) => {
+      if (!n.included) return;
+      if (n.label) words += countWords(n.label);
+      if (n.meta.tag) words += countWords(n.meta.tag);
+      if (n.meta.proficiency) words += countWords(n.meta.proficiency);
+      words += n.meta.tech_stack.reduce((s, t) => s + countWords(t), 0);
+      const bw = countWords(n.text);
+      words += bw;
+      if ((n.kind === 'bullet' || n.kind === 'detail') && bw > MAX_BULLET_WORDS) {
+        warnings.push({
+          section: secHeading,
+          item_id: n.id,
+          item_title: n.label ?? `Level ${depth + 1} bullet`,
+          bullet_index: idx,
+          word_count: bw,
+          max_words: MAX_BULLET_WORDS,
+          preview: stripMarkdown(n.text).slice(0, 60),
+        });
+      }
+      if (n.children.length) walk(secHeading, n.children, depth + 1);
+    });
+  };
+
+  for (const sec of cv.sections) {
+    if (!sec.included) continue;
+    words += countWords(sec.heading);
+    walk(sec.heading, sec.nodes, 0);
+  }
+
   let matched_keywords: string[] = [];
   let missing_keywords: string[] = [];
   let match_percentage = 0;
 
   if (jobDescription.trim()) {
-    const TECH_TERMS = [
+    const TERMS = [
       'rust', 'c++', 'c', 'python', 'python3', 'java', 'go', 'bash', 'typescript', 'javascript',
-      'react', 'nodejs', 'node.js', 'linux', 'docker', 'kubernetes', 'git', 'sql', 'sqlite',
-      'postgres', 'opencv', 'numpy', 'ros', 'arduino', 'raspberry pi', 'wayland', 'cairo',
-      'networking', 'tls', 'websockets', 'mdns', 'embedded', 'robotics', 'ai', 'llm', 'ml',
+      'react', 'nodejs', 'linux', 'docker', 'kubernetes', 'git', 'sql', 'sqlite', 'postgres',
+      'opencv', 'numpy', 'ros', 'ros2', 'arduino', 'raspberry pi', 'wayland', 'cairo',
+      'networking', 'tls', 'websockets', 'mdns', 'embedded', 'robotics', 'ai', 'llm',
       'linear algebra', 'calculus', 'quaternions', 'dsa', 'cloud', 'security', 'ethical hacking',
-      'cuda', 'eigen', 'sympy', 'godot', 'grpc', 'rest', 'axum', 'tokio',
+      'eigen', 'sympy', 'godot', 'axum', 'tokio', 'tauri',
     ];
     const jdLower = jobDescription.toLowerCase();
-    const cvBlob = JSON.stringify(cv).toLowerCase();
-    const jdTerms = TECH_TERMS.filter((term) => {
-      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      return new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i').test(jdLower);
+    const cvBlob = stripMarkdown(JSON.stringify(cv)).toLowerCase();
+    const found = TERMS.filter((t) => {
+      const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(^|[^a-z0-9+#])${esc}([^a-z0-9+#]|$)`, 'i').test(jdLower);
     });
-    matched_keywords = jdTerms.filter((t) => cvBlob.includes(t));
-    missing_keywords = jdTerms.filter((t) => !cvBlob.includes(t));
-    match_percentage =
-      jdTerms.length > 0 ? Math.round((matched_keywords.length / jdTerms.length) * 100) : 0;
+    matched_keywords = found.filter((t) => cvBlob.includes(t));
+    missing_keywords = found.filter((t) => !cvBlob.includes(t));
+    match_percentage = found.length ? Math.round((matched_keywords.length / found.length) * 100) : 0;
   }
 
   return {
@@ -203,13 +218,22 @@ export function computeLocalAtsReport(cv: CvDocument, jobDescription = ''): AtsR
   };
 }
 
+export interface PendingAiDiff {
+  response: AiEditResponse;
+  instruction: string;
+  scope: 'section' | 'body';
+  targetSectionId: string | null;
+}
+
 interface CvStore {
   cv: CvDocument;
   history: CvDocument[];
+  contributions: ContributionEntry[];
   atsReport: AtsReport;
   jobDescription: string;
   activeTab: WorkbenchTab;
-  activeSection: EditorSectionId;
+  activeSectionId: string; // 'header' or a CvSection.id
+  selectedPreviewSectionId: string | null; // highlights clicked section in Preview tab
   mobileView: 'edit' | 'preview';
   pageMode: PageMode;
   previewZoom: PreviewZoom;
@@ -220,9 +244,16 @@ interface CvStore {
   backendHealth: HealthResponse | null;
   backendError: string | null;
 
+  // Global / Scoped AI Drawer (Preview-tab & top-right ✨ button)
+  aiDrawerOpen: boolean;
+  aiTargetScope: 'body' | 'section';
+  aiTargetSectionId: string | null;
+  pendingAiDiff: PendingAiDiff | null;
+
   setActiveTab: (tab: WorkbenchTab) => void;
-  setActiveSection: (section: EditorSectionId) => void;
-  jumpToSection: (section: EditorSectionId) => void;
+  setActiveSectionId: (id: string) => void;
+  jumpToSection: (id: string) => void;
+  setSelectedPreviewSectionId: (id: string | null) => void;
   setMobileView: (view: 'edit' | 'preview') => void;
   setPageMode: (mode: PageMode) => void;
   setPreviewZoom: (zoom: PreviewZoom) => void;
@@ -238,65 +269,41 @@ interface CvStore {
   undo: () => void;
   resetCv: () => void;
 
-  // Header
+  // AI Drawer & Diff review
+  openAiDrawer: (scope: 'body' | 'section', sectionId?: string | null) => void;
+  closeAiDrawer: () => void;
+  setPendingAiDiff: (diff: PendingAiDiff | null) => void;
+  acceptPendingAll: () => void;
+  acceptPendingSection: (sectionId: string) => void;
+  rejectPendingAll: () => void;
+
+  // Header (always manually editable, locked from AI)
   updateHeader: (patch: Partial<Header>) => void;
   addHeaderLink: (link?: Partial<LinkItem>) => void;
   updateHeaderLink: (index: number, patch: Partial<LinkItem>) => void;
   removeHeaderLink: (index: number) => void;
-  moveHeaderLink: (index: number, direction: -1 | 1) => void;
+  moveHeaderLink: (index: number, dir: -1 | 1) => void;
 
-  // Summary
-  updateSummary: (summary: string) => void;
+  // Sections & Recursive Tree Nodes
+  addSection: (heading?: string, kind?: SectionKind) => void;
+  updateSection: (id: string, patch: Partial<CvSection>) => void;
+  updateSectionLayout: (id: string, patch: Partial<SectionLayout>) => void;
+  removeSection: (id: string) => void;
+  moveSection: (id: string, dir: -1 | 1) => void;
 
-  // Certifications
-  addCertification: (cert?: Partial<CertificationItem>) => void;
-  updateCertification: (id: string, patch: Partial<CertificationItem>) => void;
-  removeCertification: (id: string) => void;
-  moveCertification: (index: number, direction: -1 | 1) => void;
+  addNode: (sectionId: string, parentId?: string | null, patch?: Partial<CvNode>) => void;
+  updateNode: (sectionId: string, nodeId: string, patch: Partial<CvNode>) => void;
+  updateNodeMeta: (sectionId: string, nodeId: string, patch: Partial<NodeMeta>) => void;
+  removeNode: (sectionId: string, nodeId: string) => void;
+  moveNode: (sectionId: string, nodeId: string, dir: -1 | 1) => void;
+  indentNode: (sectionId: string, nodeId: string) => void;
+  outdentNode: (sectionId: string, nodeId: string) => void;
 
-  // Skills
-  addSkillGroup: (group?: Partial<SkillGroup>) => void;
-  updateSkillGroup: (id: string, patch: Partial<SkillGroup>) => void;
-  removeSkillGroup: (id: string) => void;
-  moveSkillGroup: (index: number, direction: -1 | 1) => void;
-
-  // Projects
-  addProject: (project?: Partial<ProjectItem>) => void;
-  updateProject: (id: string, patch: Partial<ProjectItem>) => void;
-  removeProject: (id: string) => void;
-  moveProject: (index: number, direction: -1 | 1) => void;
-
-  // Education
-  addEducation: (edu?: Partial<EducationItem>) => void;
-  updateEducation: (id: string, patch: Partial<EducationItem>) => void;
-  removeEducation: (id: string) => void;
-  moveEducation: (index: number, direction: -1 | 1) => void;
-
-  // Experience
-  addExperience: (exp?: Partial<ExperienceItem>) => void;
-  updateExperience: (id: string, patch: Partial<ExperienceItem>) => void;
-  removeExperience: (id: string) => void;
-  moveExperience: (index: number, direction: -1 | 1) => void;
-
-  // Languages
-  addLanguage: (lang?: Partial<SpokenLanguageItem>) => void;
-  updateLanguage: (id: string, patch: Partial<SpokenLanguageItem>) => void;
-  removeLanguage: (id: string) => void;
-  moveLanguage: (index: number, direction: -1 | 1) => void;
-
-  // Extra Custom Sections
-  addExtraSection: (heading?: string) => void;
-  updateExtraSection: (id: string, patch: Partial<CustomSection>) => void;
-  removeExtraSection: (id: string) => void;
-  moveExtraSection: (index: number, direction: -1 | 1) => void;
-  addExtraSectionItem: (sectionId: string, item?: Partial<CustomSectionItem>) => void;
-  updateExtraSectionItem: (
-    sectionId: string,
-    itemId: string,
-    patch: Partial<CustomSectionItem>
-  ) => void;
-  removeExtraSectionItem: (sectionId: string, itemId: string) => void;
-  moveExtraSectionItem: (sectionId: string, index: number, direction: -1 | 1) => void;
+  // Contributions Vault (local + synced to backend when online)
+  setContributions: (items: ContributionEntry[]) => void;
+  addLocalContribution: (entry: ContributionEntry) => void;
+  updateLocalContribution: (id: string, patch: Partial<ContributionEntry>) => void;
+  removeLocalContribution: (id: string) => void;
 }
 
 const MAX_HISTORY = 25;
@@ -307,22 +314,31 @@ export const useCvStore = create<CvStore>()(
       const applyCv = (updater: (cv: CvDocument) => CvDocument) =>
         set((state) => {
           const next = updater(state.cv);
-          const history = [...state.history.slice(-(MAX_HISTORY - 1)), state.cv];
           return {
             cv: next,
-            history,
+            history: [...state.history.slice(-(MAX_HISTORY - 1)), state.cv],
             atsReport: computeLocalAtsReport(next, state.jobDescription),
           };
         });
 
+      const updateSecNodes = (sectionId: string, fn: (nodes: CvNode[]) => CvNode[]) =>
+        applyCv((cv) => ({
+          ...cv,
+          sections: cv.sections.map((s) =>
+            s.id === sectionId ? { ...s, nodes: fn(s.nodes) } : s
+          ),
+        }));
+
       return {
         cv: initialCvDocument,
         history: [],
+        contributions: initialContributions,
         atsReport: computeLocalAtsReport(initialCvDocument),
         jobDescription: '',
         activeTab: 'edit',
-        activeSection: 'projects',
-        mobileView: 'edit',
+        activeSectionId: 'sec-projects',
+        selectedPreviewSectionId: null,
+        mobileView: 'preview',
         pageMode: 'single',
         previewZoom: 'fit',
         settings: DEFAULT_USER_SETTINGS,
@@ -331,11 +347,22 @@ export const useCvStore = create<CvStore>()(
         sheetHeight: 0,
         backendHealth: null,
         backendError: null,
+        aiDrawerOpen: false,
+        aiTargetScope: 'body',
+        aiTargetSectionId: null,
+        pendingAiDiff: null,
 
         setActiveTab: (activeTab) => set({ activeTab }),
-        setActiveSection: (activeSection) => set({ activeSection }),
-        jumpToSection: (section) =>
-          set({ activeTab: 'edit', activeSection: section, mobileView: 'edit' }),
+        setActiveSectionId: (activeSectionId) => set({ activeSectionId }),
+        jumpToSection: (id) =>
+          set({
+            activeTab: 'edit',
+            activeSectionId: id,
+            mobileView: 'edit',
+            selectedPreviewSectionId: null,
+          }),
+        setSelectedPreviewSectionId: (selectedPreviewSectionId) =>
+          set({ selectedPreviewSectionId }),
         setMobileView: (mobileView) => set({ mobileView }),
         setPageMode: (pageMode) => set({ pageMode }),
         setPreviewZoom: (previewZoom) => set({ previewZoom }),
@@ -359,14 +386,17 @@ export const useCvStore = create<CvStore>()(
           set({ backendHealth, backendError }),
         setAtsReport: (atsReport) => set({ atsReport }),
         setCv: (next) =>
-          set((state) => ({
-            cv: next,
-            history: [...state.history.slice(-(MAX_HISTORY - 1)), state.cv],
-            atsReport: computeLocalAtsReport(next, state.jobDescription),
-          })),
+          set((state) => {
+            const migrated = ensureV2CvDocument(next);
+            return {
+              cv: migrated,
+              history: [...state.history.slice(-(MAX_HISTORY - 1)), state.cv],
+              atsReport: computeLocalAtsReport(migrated, state.jobDescription),
+            };
+          }),
         undo: () =>
           set((state) => {
-            if (state.history.length === 0) return state;
+            if (!state.history.length) return state;
             const prev = state.history[state.history.length - 1];
             return {
               cv: prev,
@@ -379,7 +409,67 @@ export const useCvStore = create<CvStore>()(
             cv: initialCvDocument,
             history: [...state.history.slice(-(MAX_HISTORY - 1)), state.cv],
             atsReport: computeLocalAtsReport(initialCvDocument, state.jobDescription),
+            pendingAiDiff: null,
           })),
+
+        // AI Drawer & Diff review
+        openAiDrawer: (scope, sectionId = null) =>
+          set({
+            aiDrawerOpen: true,
+            aiTargetScope: scope,
+            aiTargetSectionId: sectionId,
+            mobileView: 'preview',
+          }),
+        closeAiDrawer: () => set({ aiDrawerOpen: false }),
+        setPendingAiDiff: (pendingAiDiff) => set({ pendingAiDiff }),
+        acceptPendingAll: () =>
+          set((state) => {
+            if (!state.pendingAiDiff) return state;
+            const next: CvDocument = {
+              schema_version: 2,
+              header: state.cv.header, // Never overwrite user's header
+              sections: state.pendingAiDiff.response.proposed_cv.sections,
+            };
+            return {
+              cv: next,
+              history: [...state.history.slice(-(MAX_HISTORY - 1)), state.cv],
+              atsReport: state.pendingAiDiff.response.ats_report,
+              pendingAiDiff: null,
+              aiDrawerOpen: false,
+            };
+          }),
+        acceptPendingSection: (sectionId) =>
+          set((state) => {
+            if (!state.pendingAiDiff) return state;
+            const proposedSec = state.pendingAiDiff.response.proposed_cv.sections.find(
+              (s) => s.id === sectionId
+            );
+            let nextSections = state.cv.sections;
+            if (!proposedSec) {
+              nextSections = nextSections.filter((s) => s.id !== sectionId);
+            } else if (nextSections.some((s) => s.id === sectionId)) {
+              nextSections = nextSections.map((s) => (s.id === sectionId ? proposedSec : s));
+            } else {
+              nextSections = [...nextSections, proposedSec];
+            }
+            const next: CvDocument = { ...state.cv, sections: nextSections };
+            const remainingDiffs = state.pendingAiDiff.response.diffs.filter(
+              (d) => d.section_id !== sectionId
+            );
+            return {
+              cv: next,
+              history: [...state.history.slice(-(MAX_HISTORY - 1)), state.cv],
+              atsReport: computeLocalAtsReport(next, state.jobDescription),
+              pendingAiDiff:
+                remainingDiffs.filter((d) => d.change_kind !== 'unchanged').length === 0
+                  ? null
+                  : {
+                      ...state.pendingAiDiff,
+                      response: { ...state.pendingAiDiff.response, diffs: remainingDiffs },
+                    },
+            };
+          }),
+        rejectPendingAll: () => set({ pendingAiDiff: null }),
 
         // Header
         updateHeader: (patch) =>
@@ -415,314 +505,131 @@ export const useCvStore = create<CvStore>()(
               links: cv.header.links.filter((_, i) => i !== index),
             },
           })),
-        moveHeaderLink: (index, direction) =>
+        moveHeaderLink: (index, dir) =>
           applyCv((cv) => ({
             ...cv,
-            header: {
-              ...cv.header,
-              links: moveItem(cv.header.links, index, direction),
-            },
+            header: { ...cv.header, links: moveItem(cv.header.links, index, dir) },
           })),
 
-        // Summary
-        updateSummary: (summary) => applyCv((cv) => ({ ...cv, summary })),
-
-        // Certifications
-        addCertification: (cert) =>
+        // Sections
+        addSection: (heading = 'NEW SECTION', kind = 'custom') => {
+          const id = uid('sec');
           applyCv((cv) => ({
             ...cv,
-            certifications: [
-              ...cv.certifications,
+            sections: [
+              ...cv.sections,
               {
-                id: uid('cert'),
-                issuer: cert?.issuer ?? 'Issuer',
-                items: cert?.items ?? ['Certification Name'],
-                source: cert?.source ?? 'extra',
-                included: cert?.included ?? true,
-              },
-            ],
-          })),
-        updateCertification: (id, patch) =>
-          applyCv((cv) => ({
-            ...cv,
-            certifications: cv.certifications.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-          })),
-        removeCertification: (id) =>
-          applyCv((cv) => ({
-            ...cv,
-            certifications: cv.certifications.filter((c) => c.id !== id),
-          })),
-        moveCertification: (index, direction) =>
-          applyCv((cv) => ({
-            ...cv,
-            certifications: moveItem(cv.certifications, index, direction),
-          })),
-
-        // Skills
-        addSkillGroup: (group) =>
-          applyCv((cv) => ({
-            ...cv,
-            skills: [
-              ...cv.skills,
-              {
-                id: uid('skill'),
-                category: group?.category ?? 'New Category',
-                items: group?.items ?? [],
-                included: group?.included ?? true,
-              },
-            ],
-          })),
-        updateSkillGroup: (id, patch) =>
-          applyCv((cv) => ({
-            ...cv,
-            skills: cv.skills.map((s) => (s.id === id ? { ...s, ...patch } : s)),
-          })),
-        removeSkillGroup: (id) =>
-          applyCv((cv) => ({
-            ...cv,
-            skills: cv.skills.filter((s) => s.id !== id),
-          })),
-        moveSkillGroup: (index, direction) =>
-          applyCv((cv) => ({
-            ...cv,
-            skills: moveItem(cv.skills, index, direction),
-          })),
-
-        // Projects
-        addProject: (project) =>
-          applyCv((cv) => ({
-            ...cv,
-            projects: [
-              ...cv.projects,
-              {
-                id: uid('proj'),
-                name: project?.name ?? 'New Project',
-                tag: project?.tag ?? null,
-                url: project?.url ?? null,
-                description: project?.description ?? '',
-                tech_stack: project?.tech_stack ?? [],
-                bullets: project?.bullets ?? [],
-                source: project?.source ?? 'extra',
-                included: project?.included ?? true,
-              },
-            ],
-          })),
-        updateProject: (id, patch) =>
-          applyCv((cv) => ({
-            ...cv,
-            projects: cv.projects.map((p) => (p.id === id ? { ...p, ...patch } : p)),
-          })),
-        removeProject: (id) =>
-          applyCv((cv) => ({
-            ...cv,
-            projects: cv.projects.filter((p) => p.id !== id),
-          })),
-        moveProject: (index, direction) =>
-          applyCv((cv) => ({
-            ...cv,
-            projects: moveItem(cv.projects, index, direction),
-          })),
-
-        // Education
-        addEducation: (edu) =>
-          applyCv((cv) => ({
-            ...cv,
-            education: [
-              ...cv.education,
-              {
-                id: uid('edu'),
-                institution: edu?.institution ?? 'Institution Name',
-                degree: edu?.degree ?? 'Degree / Program',
-                location: edu?.location ?? null,
-                start_date: edu?.start_date ?? null,
-                end_date: edu?.end_date ?? null,
-                note: edu?.note ?? null,
-                highlights: edu?.highlights ?? [],
-                included: edu?.included ?? true,
-              },
-            ],
-          })),
-        updateEducation: (id, patch) =>
-          applyCv((cv) => ({
-            ...cv,
-            education: cv.education.map((e) => (e.id === id ? { ...e, ...patch } : e)),
-          })),
-        removeEducation: (id) =>
-          applyCv((cv) => ({
-            ...cv,
-            education: cv.education.filter((e) => e.id !== id),
-          })),
-        moveEducation: (index, direction) =>
-          applyCv((cv) => ({
-            ...cv,
-            education: moveItem(cv.education, index, direction),
-          })),
-
-        // Experience
-        addExperience: (exp) =>
-          applyCv((cv) => ({
-            ...cv,
-            experience: [
-              ...cv.experience,
-              {
-                id: uid('exp'),
-                company: exp?.company ?? 'Company Name',
-                role: exp?.role ?? 'Role / Title',
-                location: exp?.location ?? null,
-                start_date: exp?.start_date ?? null,
-                end_date: exp?.end_date ?? null,
-                bullets: exp?.bullets ?? [],
-                source: exp?.source ?? 'extra',
-                included: exp?.included ?? true,
-              },
-            ],
-          })),
-        updateExperience: (id, patch) =>
-          applyCv((cv) => ({
-            ...cv,
-            experience: cv.experience.map((e) => (e.id === id ? { ...e, ...patch } : e)),
-          })),
-        removeExperience: (id) =>
-          applyCv((cv) => ({
-            ...cv,
-            experience: cv.experience.filter((e) => e.id !== id),
-          })),
-        moveExperience: (index, direction) =>
-          applyCv((cv) => ({
-            ...cv,
-            experience: moveItem(cv.experience, index, direction),
-          })),
-
-        // Languages
-        addLanguage: (lang) =>
-          applyCv((cv) => ({
-            ...cv,
-            languages_known: [
-              ...cv.languages_known,
-              {
-                id: uid('lang'),
-                name: lang?.name ?? 'Language',
-                proficiency: lang?.proficiency ?? null,
-                included: lang?.included ?? true,
-              },
-            ],
-          })),
-        updateLanguage: (id, patch) =>
-          applyCv((cv) => ({
-            ...cv,
-            languages_known: cv.languages_known.map((l) =>
-              l.id === id ? { ...l, ...patch } : l
-            ),
-          })),
-        removeLanguage: (id) =>
-          applyCv((cv) => ({
-            ...cv,
-            languages_known: cv.languages_known.filter((l) => l.id !== id),
-          })),
-        moveLanguage: (index, direction) =>
-          applyCv((cv) => ({
-            ...cv,
-            languages_known: moveItem(cv.languages_known, index, direction),
-          })),
-
-        // Custom Extra Sections
-        addExtraSection: (heading) =>
-          applyCv((cv) => ({
-            ...cv,
-            extra_sections: [
-              ...cv.extra_sections,
-              {
-                id: uid('sec'),
-                heading: heading ?? 'NEW SECTION',
-                items: [],
+                id,
+                heading,
+                kind,
+                layout: { display: 'bullet_list', columns: 1, page_break_before: false },
                 included: true,
+                nodes: [],
               },
             ],
-          })),
-        updateExtraSection: (id, patch) =>
+          }));
+          set({ activeSectionId: id });
+        },
+        updateSection: (id, patch) =>
           applyCv((cv) => ({
             ...cv,
-            extra_sections: cv.extra_sections.map((s) => (s.id === id ? { ...s, ...patch } : s)),
+            sections: cv.sections.map((s) => (s.id === id ? { ...s, ...patch } : s)),
           })),
-        removeExtraSection: (id) =>
+        updateSectionLayout: (id, patch) =>
           applyCv((cv) => ({
             ...cv,
-            extra_sections: cv.extra_sections.filter((s) => s.id !== id),
-          })),
-        moveExtraSection: (index, direction) =>
-          applyCv((cv) => ({
-            ...cv,
-            extra_sections: moveItem(cv.extra_sections, index, direction),
-          })),
-        addExtraSectionItem: (sectionId, item) =>
-          applyCv((cv) => ({
-            ...cv,
-            extra_sections: cv.extra_sections.map((s) =>
-              s.id === sectionId
-                ? {
-                    ...s,
-                    items: [
-                      ...s.items,
-                      {
-                        id: uid('item'),
-                        title: item?.title ?? 'New item',
-                        subtitle: item?.subtitle ?? null,
-                        date: item?.date ?? null,
-                        url: item?.url ?? null,
-                        details: item?.details ?? [],
-                        source: item?.source ?? 'extra',
-                        included: item?.included ?? true,
-                      },
-                    ],
-                  }
-                : s
+            sections: cv.sections.map((s) =>
+              s.id === id ? { ...s, layout: { ...s.layout, ...patch } } : s
             ),
           })),
-        updateExtraSectionItem: (sectionId, itemId, patch) =>
+        removeSection: (id) =>
           applyCv((cv) => ({
             ...cv,
-            extra_sections: cv.extra_sections.map((s) =>
-              s.id === sectionId
-                ? {
-                    ...s,
-                    items: s.items.map((it) => (it.id === itemId ? { ...it, ...patch } : it)),
-                  }
-                : s
+            sections: cv.sections.filter((s) => s.id !== id),
+          })),
+        moveSection: (id, dir) =>
+          applyCv((cv) => {
+            const idx = cv.sections.findIndex((s) => s.id === id);
+            if (idx === -1) return cv;
+            return { ...cv, sections: moveItem(cv.sections, idx, dir) };
+          }),
+
+        // Recursive Tree Nodes
+        addNode: (sectionId, parentId = null, patch) => {
+          const newNode: CvNode = {
+            id: uid('node'),
+            kind: patch?.kind ?? (parentId ? 'bullet' : 'entry'),
+            label: patch?.label ?? (parentId ? null : 'New Entry'),
+            text: patch?.text ?? '',
+            meta: { ...EMPTY_NODE_META, ...(patch?.meta ?? {}) },
+            source: patch?.source ?? 'extra',
+            included: patch?.included ?? true,
+            children: patch?.children ?? [],
+          };
+          if (!parentId) {
+            updateSecNodes(sectionId, (nodes) => [...nodes, newNode]);
+          } else {
+            updateSecNodes(sectionId, (nodes) =>
+              mapTreeNodes(nodes, parentId, (parent) => ({
+                ...parent,
+                children: [...parent.children, newNode],
+              }))
+            );
+          }
+        },
+        updateNode: (sectionId, nodeId, patch) =>
+          updateSecNodes(sectionId, (nodes) =>
+            mapTreeNodes(nodes, nodeId, (n) => ({ ...n, ...patch }))
+          ),
+        updateNodeMeta: (sectionId, nodeId, patch) =>
+          updateSecNodes(sectionId, (nodes) =>
+            mapTreeNodes(nodes, nodeId, (n) => ({ ...n, meta: { ...n.meta, ...patch } }))
+          ),
+        removeNode: (sectionId, nodeId) =>
+          updateSecNodes(sectionId, (nodes) => removeTreeNode(nodes, nodeId)),
+        moveNode: (sectionId, nodeId, dir) =>
+          updateSecNodes(sectionId, (nodes) => moveTreeNode(nodes, nodeId, dir)),
+        indentNode: (sectionId, nodeId) =>
+          updateSecNodes(sectionId, (nodes) => indentTreeNode(nodes, nodeId, 0)),
+        outdentNode: (sectionId, nodeId) =>
+          updateSecNodes(sectionId, (nodes) => outdentTreeNode(nodes, nodeId)),
+
+        // Contributions Vault
+        setContributions: (contributions) => set({ contributions }),
+        addLocalContribution: (entry) =>
+          set((state) => ({ contributions: [entry, ...state.contributions] })),
+        updateLocalContribution: (id, patch) =>
+          set((state) => ({
+            contributions: state.contributions.map((c) =>
+              c.id === id ? { ...c, ...patch, updated_at: new Date().toISOString() } : c
             ),
           })),
-        removeExtraSectionItem: (sectionId, itemId) =>
-          applyCv((cv) => ({
-            ...cv,
-            extra_sections: cv.extra_sections.map((s) =>
-              s.id === sectionId ? { ...s, items: s.items.filter((it) => it.id !== itemId) } : s
-            ),
-          })),
-        moveExtraSectionItem: (sectionId, index, direction) =>
-          applyCv((cv) => ({
-            ...cv,
-            extra_sections: cv.extra_sections.map((s) =>
-              s.id === sectionId ? { ...s, items: moveItem(s.items, index, direction) } : s
-            ),
+        removeLocalContribution: (id) =>
+          set((state) => ({
+            contributions: state.contributions.filter((c) => c.id !== id),
           })),
       };
     },
     {
-      name: 'cvvvvvvvvv-state-v1',
+      name: 'cvvvvvvvvv-state-v2',
       partialize: (state) => ({
         cv: state.cv,
+        contributions: state.contributions,
         jobDescription: state.jobDescription,
         pageMode: state.pageMode,
         settings: state.settings,
       }),
       merge: (persisted, current) => {
         const p = persisted as Partial<CvStore> | undefined;
-        const cv = p?.cv ?? current.cv;
+        const cv = ensureV2CvDocument(p?.cv ?? current.cv);
+        const contributions = p?.contributions ?? current.contributions;
         const jobDescription = p?.jobDescription ?? current.jobDescription;
         const pageMode = p?.pageMode ?? current.pageMode;
         const settings = { ...DEFAULT_USER_SETTINGS, ...(p?.settings ?? {}) };
         return {
           ...current,
           cv,
+          contributions,
           jobDescription,
           pageMode,
           settings,

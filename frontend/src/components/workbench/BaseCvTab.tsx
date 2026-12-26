@@ -10,32 +10,50 @@ function serializeToDelimited(cv: CvDocument): string {
     `DEGREE__${cv.header.degree_tag ?? ''}`,
     `PHONE__${cv.header.phone ?? ''}`,
     `EMAIL__${cv.header.email ?? ''}`,
+    `LOCATION__${cv.header.location ?? ''}`,
     ...cv.header.links.map((l) => `LINK__${l.label}__${l.display}__${l.url}`),
     '',
-    `ABOUT ME__${cv.summary ?? ''}`,
-    '',
-    ...cv.certifications.map((c) => `CERTIFICATION__${c.issuer}__${c.items.join(', ')}`),
-    '',
-    ...cv.skills.map((s) => `SKILL__${s.category}__${s.items.join(', ')}`),
-    '',
-    ...cv.projects.map(
-      (p) =>
-        `PROJECT__${p.name}__${p.tag ?? ''}__${p.description}__${p.tech_stack.join(', ')}`
-    ),
-    '',
-    ...cv.education.map(
-      (e) =>
-        `EDUCATION__${e.institution}__${e.degree}__${e.location ?? ''}__${e.start_date ?? ''}-${e.end_date ?? ''}`
-    ),
-    '',
-    ...cv.experience.map(
-      (e) =>
-        `EXPERIENCE__${e.role}__${e.company}__${e.location ?? ''}__${e.bullets.join(' | ')}`
-    ),
-    '',
-    ...cv.languages_known.map((l) => `LANGUAGE__${l.name}__${l.proficiency ?? ''}`),
   ];
-  return lines.join('\n');
+
+  for (const sec of cv.sections) {
+    if (sec.kind === 'about') {
+      lines.push(`ABOUT ME__${sec.nodes.map((n) => n.text).join(' ')}`);
+    } else if (sec.kind === 'certifications') {
+      for (const n of sec.nodes) lines.push(`CERTIFICATION__${n.label ?? ''}__${n.text}`);
+    } else if (sec.kind === 'skills') {
+      for (const n of sec.nodes) lines.push(`SKILL__${n.label ?? ''}__${n.text}`);
+    } else if (sec.kind === 'projects') {
+      for (const n of sec.nodes) {
+        lines.push(
+          `PROJECT__${n.label ?? ''}__${n.meta.tag ?? ''}__${n.text}__${n.meta.tech_stack.join(', ')}__${n.meta.url ?? ''}`
+        );
+      }
+    } else if (sec.kind === 'education') {
+      for (const n of sec.nodes) {
+        lines.push(
+          `EDUCATION__${n.label ?? ''}__${n.text}__${n.meta.location ?? ''}__${n.meta.start_date ?? ''}-${n.meta.end_date ?? ''}__${n.meta.note ?? ''}`
+        );
+      }
+    } else if (sec.kind === 'experience') {
+      for (const n of sec.nodes) {
+        lines.push(
+          `EXPERIENCE__${n.label ?? ''}__${n.text}__${n.meta.location ?? ''}__${n.children.map((c) => c.text).join(' | ')}__${n.meta.start_date ?? ''}-${n.meta.end_date ?? ''}`
+        );
+      }
+    } else if (sec.kind === 'languages') {
+      for (const n of sec.nodes) {
+        lines.push(`LANGUAGE__${n.label ?? ''}__${n.meta.proficiency ?? ''}`);
+      }
+    } else {
+      for (const n of sec.nodes) {
+        lines.push(
+          `SECTION__${sec.heading}__${n.label ?? ''}__${n.text}__${n.meta.start_date ?? ''}__${n.meta.url ?? ''}`
+        );
+      }
+    }
+    lines.push('');
+  }
+  return lines.join('\n').trim();
 }
 
 export function BaseCvTab() {
@@ -48,7 +66,7 @@ export function BaseCvTab() {
 
   const handleLoadFromActive = () => {
     setRawText(serializeToDelimited(cv));
-    setStatus('Generated `__`-delimited text from current CV.');
+    setStatus('Generated `__`-delimited text from current v2 CV.');
   };
 
   const handleCopy = async () => {
@@ -66,7 +84,7 @@ export function BaseCvTab() {
     try {
       const parsed = await api.parseCv(rawText, backendUrl);
       setCv(parsed);
-      setStatus('Base CV parsed and saved to SQLite.');
+      setStatus('Base CV parsed into v2 tree and saved to SQLite.');
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Request failed');
     } finally {
@@ -91,13 +109,13 @@ export function BaseCvTab() {
           </div>
         </div>
         <p className="panel-hint">
-          Export your active CV into <code>__</code>-delimited text anytime, or paste a raw file
-          here to parse via <code>POST /api/cv/parse</code> once Phase 2 is implemented.
+          Convert your active v2 CV to <code>__</code>-delimited text anytime, or paste raw text to
+          parse into SQLite via <code>POST /api/cv/parse</code>.
         </p>
         <textarea
           className="field-textarea mono"
-          rows={13}
-          placeholder="PROJECT__RoguePM__Backend__Project manager written in Bash/C...__sshfs, mDNS"
+          rows={14}
+          placeholder="PROJECT__RoguePM__Backend__Project manager in Rust...__sshfs, mDNS"
           value={rawText}
           onChange={(e) => setRawText(e.target.value)}
         />
@@ -106,7 +124,7 @@ export function BaseCvTab() {
             type="button"
             className="btn btn-primary btn-sm"
             disabled={loading || !rawText.trim()}
-            onClick={handleParse}
+            onClick={() => void handleParse()}
           >
             {loading ? 'Parsing…' : 'Parse & Save Base CV'}
           </button>

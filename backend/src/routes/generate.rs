@@ -7,12 +7,13 @@ use crate::{
     ats, db,
     error::{AppError, AppResult},
     models::{
-        AtsReport, AtsScoreRequest, TailorRequest, TailorResponse, TailoredCvHistoryItem,
+        AiEditRequest, AiEditResponse, AtsReport, AtsScoreRequest, TailorRequest, TailorResponse,
+        TailoredCvHistoryItem,
     },
     tailor, AppState,
 };
 
-/// POST /api/tailor — Run LLM tailoring pass against a job description and persist history.
+/// POST /api/tailor — Run LLM tailoring pass against a JD and persist history.
 pub async fn tailor_cv(
     State(state): State<AppState>,
     Json(req): Json<TailorRequest>,
@@ -28,6 +29,7 @@ pub async fn tailor_cv(
         .ok_or_else(|| AppError::NotFound("No base CV found; save or parse one first".to_string()))?;
     let repos = db::list_github_repos(&state.pool).await?;
     let extras = db::list_extras(&state.pool, None).await?;
+    let contributions = db::list_contributions(&state.pool, None).await?;
 
     let output = tailor::tailor_cv(
         &state.http,
@@ -35,6 +37,7 @@ pub async fn tailor_cv(
         &base_cv,
         &repos,
         &extras,
+        &contributions,
         &req,
     )
     .await?;
@@ -53,6 +56,52 @@ pub async fn tailor_cv(
         cv: output.cv,
         ats_report: output.ats_report,
         history_id,
+        llm_provider: output.provider_name,
+        llm_model: output.model_name,
+    }))
+}
+
+/// POST /api/ai/edit — Preview-tab scoped (`section`) or global (`body`) AI editing with diffs.
+pub async fn ai_edit(
+    State(state): State<AppState>,
+    Json(req): Json<AiEditRequest>,
+) -> AppResult<Json<AiEditResponse>> {
+    if req.instruction.trim().is_empty() {
+        return Err(AppError::BadRequest(
+            "instruction cannot be empty".to_string(),
+        ));
+    }
+
+    let repos = if req.include_github {
+        db::list_github_repos(&state.pool).await?
+    } else {
+        Vec::new()
+    };
+    let extras = if req.include_extras {
+        db::list_extras(&state.pool, None).await?
+    } else {
+        Vec::new()
+    };
+    let contributions = if req.include_contributions {
+        db::list_contributions(&state.pool, None).await?
+    } else {
+        Vec::new()
+    };
+
+    let output = tailor::ai_edit_cv(
+        &state.http,
+        &state.config.llm,
+        &repos,
+        &extras,
+        &contributions,
+        &req,
+    )
+    .await?;
+
+    Ok(Json(AiEditResponse {
+        proposed_cv: output.proposed_cv,
+        diffs: output.diffs,
+        ats_report: output.ats_report,
         llm_provider: output.provider_name,
         llm_model: output.model_name,
     }))

@@ -19,6 +19,7 @@ export function ExtrasTab() {
   const addCertification = useCvStore((s) => s.addCertification);
   const addExperience = useCvStore((s) => s.addExperience);
   const jumpToSection = useCvStore((s) => s.jumpToSection);
+  const backendUrl = useCvStore((s) => s.settings.backendUrl);
 
   const [extras, setExtras] = useState<ExtraEntry[]>([]);
   const [filterHeading, setFilterHeading] = useState<string>('all');
@@ -31,7 +32,7 @@ export function ExtrasTab() {
   useEffect(() => {
     let cancelled = false;
     api
-      .listExtras()
+      .listExtras(undefined, backendUrl)
       .then((data) => {
         if (!cancelled) setExtras(data);
       })
@@ -41,7 +42,7 @@ export function ExtrasTab() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [backendUrl]);
 
   const handleAdd = async () => {
     if (!title.trim()) return;
@@ -52,7 +53,7 @@ export function ExtrasTab() {
       details: details.trim(),
     });
     try {
-      const created = await api.createExtra({ heading, payload_json, enabled: true });
+      const created = await api.createExtra({ heading, payload_json, enabled: true }, backendUrl);
       setExtras((prev) => [created, ...prev]);
       setTitle('');
       setTag('');
@@ -108,7 +109,7 @@ export function ExtrasTab() {
 
   const handleDelete = async (id: string) => {
     try {
-      await api.deleteExtra(id);
+      await api.deleteExtra(id, backendUrl);
       setExtras((prev) => prev.filter((e) => e.id !== id));
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Delete failed');

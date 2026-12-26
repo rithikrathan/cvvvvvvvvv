@@ -1,7 +1,8 @@
-import { AlertCircle, CheckCircle2, Sparkles } from 'lucide-react';
-import { useState } from 'react';
+import { AlertCircle, AlertTriangle, CheckCircle2, History, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { useCvStore } from '../../store/useCvStore';
+import type { TailoredCvHistoryItem } from '../../types/TailoredCvHistoryItem';
 
 export function TailorTab() {
   const cv = useCvStore((s) => s.cv);
@@ -13,11 +14,28 @@ export function TailorTab() {
   const backendHealth = useCvStore((s) => s.backendHealth);
   const settings = useCvStore((s) => s.settings);
   const setActiveTab = useCvStore((s) => s.setActiveTab);
+  const selectedRepoIds = useCvStore((s) => s.selectedRepoIds);
+  const clearSelectedRepoIds = useCvStore((s) => s.clearSelectedRepoIds);
 
   const [maxProjects, setMaxProjects] = useState(3);
-  const [selectedRepoIds, setSelectedRepoIds] = useState<string[]>([]);
+  const [history, setHistory] = useState<TailoredCvHistoryItem[]>([]);
   const [status, setStatus] = useState<{ kind: 'ok' | 'info' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listTailorHistory(settings.backendUrl)
+      .then((items) => {
+        if (!cancelled) setHistory(items);
+      })
+      .catch(() => {
+        // Offline mode
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settings.backendUrl]);
 
   const activeKey =
     settings.llmProvider === 'nvidia_nim'
@@ -42,6 +60,8 @@ export function TailorTab() {
     setLoading(true);
     setStatus(null);
     try {
+      // Ensure the backend has the latest base CV saved before running tailoring
+      await api.saveCv(cv, settings.backendUrl);
       const res = await api.tailor(
         {
           job_description: jobDescription,
@@ -60,11 +80,16 @@ export function TailorTab() {
       );
       setCv(res.cv);
       setAtsReport(res.ats_report);
-      setStatus({ kind: 'ok', text: 'Tailored CV applied and ATS report updated.' });
+      setStatus({
+        kind: 'ok',
+        text: `Tailored with ${res.llm_provider} (${res.llm_model}) and saved to history.`,
+      });
+      const updatedHistory = await api.listTailorHistory(settings.backendUrl);
+      setHistory(updatedHistory);
     } catch (err) {
       setStatus({
-        kind: 'info',
-        text: err instanceof Error ? err.message : 'Tailoring backend is not active yet.',
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Tailoring request failed.',
       });
     } finally {
       setLoading(false);
@@ -76,11 +101,30 @@ export function TailorTab() {
     try {
       const report = await api.scoreAts(cv, jobDescription, settings.backendUrl);
       setAtsReport(report);
-      setStatus({ kind: 'ok', text: 'Synced ATS word budget & warnings from Rust backend.' });
+      setStatus({ kind: 'ok', text: 'Synced deterministic ATS report from Rust backend.' });
     } catch (err) {
       setStatus({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Backend offline — showing local score.',
+      });
+    }
+  };
+
+  const handleRestoreHistory = (item: TailoredCvHistoryItem) => {
+    setJobDescription(item.job_description);
+    setCv(item.document);
+    setAtsReport(item.ats_report);
+    setStatus({ kind: 'info', text: `Restored "${item.job_title ?? 'Saved run'}".` });
+  };
+
+  const handleDeleteHistory = async (id: string) => {
+    try {
+      await api.deleteTailorHistory(id, settings.backendUrl);
+      setHistory((prev) => prev.filter((h) => h.id !== id));
+    } catch (err) {
+      setStatus({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to delete history entry.',
       });
     }
   };
@@ -100,15 +144,14 @@ export function TailorTab() {
           >
             {activeKey.trim()
               ? `${settings.llmProvider} · key set`
-              : backendHealth
+              : backendHealth?.llm_configured
                 ? `${backendHealth.llm_provider} · server`
                 : 'Set API key →'}
           </button>
         </div>
         <p className="panel-hint">
-          Paste any JD below to see live keyword overlap immediately. When Phase 3 is wired up,{' '}
-          <strong>Tailor CV</strong> runs pre-filtering → strict JSON schema LLM pass → Rust
-          post-validation.
+          Pre-filters your top GitHub repos &amp; extras, sends strict <code>CvDocument</code> JSON
+          Schema to your configured LLM, and runs Rust post-validation + hallucination checks.
         </p>
         <textarea
           className="field-textarea"
@@ -133,7 +176,7 @@ export function TailorTab() {
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={handleBackendScore}
+              onClick={() => void handleBackendScore()}
             >
               Recheck API
             </button>
@@ -141,7 +184,7 @@ export function TailorTab() {
               type="button"
               className="btn btn-primary btn-sm"
               disabled={loading || !hasJd}
-              onClick={handleTailor}
+              onClick={() => void handleTailor()}
             >
               <Sparkles size={14} />
               {loading ? 'Tailoring…' : 'Tailor CV'}
@@ -155,18 +198,33 @@ export function TailorTab() {
         )}
       </section>
 
+      {atsReport.unverified_additions.length > 0 && (
+        <section className="panel-card warn-card">
+          <div className="kw-heading kw-miss">
+            <AlertTriangle size={14} />
+            Unverified Additions Flagged ({atsReport.unverified_additions.length})
+          </div>
+          <p className="panel-hint">
+            These items were not found in your base CV, cached GitHub repos, or extras bank. Remove
+            or verify them before exporting.
+          </p>
+          <div className="keyword-row">
+            {atsReport.unverified_additions.map((u) => (
+              <span key={u} className="keyword-pill">
+                {u}
+              </span>
+            ))}
+          </div>
+        </section>
+      )}
+
       <section className="panel-card">
         <div className="panel-head-row">
           <h3 className="panel-title">Live ATS Snapshot</h3>
           <span className="count-pill">{Math.round(atsReport.match_percentage)}% match</span>
         </div>
-        <p className="panel-hint">
-          {hasJd
-            ? 'Client-side preview based on common engineering terms found in your JD.'
-            : 'Paste a job description above to preview matched and missing keywords.'}
-        </p>
 
-        {hasJd && (
+        {hasJd ? (
           <div className="kw-groups">
             <div>
               <div className="kw-heading kw-ok">
@@ -204,22 +262,83 @@ export function TailorTab() {
               </div>
             </div>
           </div>
+        ) : (
+          <p className="panel-hint">Paste a job description above to score keyword overlap.</p>
+        )}
+
+        {atsReport.bullet_length_warnings.length > 0 && (
+          <div className="bullet-warn-box">
+            <div className="kw-heading" style={{ color: '#92400e' }}>
+              <AlertTriangle size={13} />
+              Bullets over 22 words ({atsReport.bullet_length_warnings.length})
+            </div>
+            {atsReport.bullet_length_warnings.map((w, i) => (
+              <div key={i} className="toggle-sub">
+                <strong>{w.item_title}</strong> ({w.word_count}w): {w.preview}
+              </div>
+            ))}
+          </div>
         )}
 
         <div className="repo-selection-note">
           <span className="field-label">
-            Selected GitHub repos for tailoring: {selectedRepoIds.length}
+            Pinned GitHub repos: {selectedRepoIds.length}
           </span>
           {selectedRepoIds.length > 0 && (
             <button
               type="button"
               className="btn btn-ghost btn-xs"
-              onClick={() => setSelectedRepoIds([])}
+              onClick={clearSelectedRepoIds}
             >
               Clear
             </button>
           )}
         </div>
+      </section>
+
+      <section className="panel-card">
+        <div className="panel-head-row">
+          <h3 className="panel-title">
+            <span className="inline-icon-title">
+              <History size={14} />
+              Tailored History ({history.length})
+            </span>
+          </h3>
+        </div>
+        {history.length === 0 ? (
+          <p className="panel-hint">Saved tailoring runs from SQLite will appear here.</p>
+        ) : (
+          <div className="item-list">
+            {history.map((item) => (
+              <div key={item.id} className="editor-card">
+                <div className="editor-card-top">
+                  <span className="card-kicker">{item.job_title ?? 'Tailored CV'}</span>
+                  <div className="mini-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => handleRestoreHistory(item)}
+                    >
+                      Load
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn-danger"
+                      aria-label="Delete history entry"
+                      onClick={() => void handleDeleteHistory(item.id)}
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+                <div className="toggle-sub">
+                  {Math.round(item.ats_report.match_percentage)}% ATS ·{' '}
+                  {item.ats_report.word_count}w · {item.llm_provider ?? 'llm'}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
     </div>
   );

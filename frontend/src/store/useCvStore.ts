@@ -214,6 +214,7 @@ interface CvStore {
   pageMode: PageMode;
   previewZoom: PreviewZoom;
   settings: UserSettings;
+  selectedRepoIds: string[];
   isOverflowing: boolean;
   sheetHeight: number;
   backendHealth: HealthResponse | null;
@@ -227,6 +228,8 @@ interface CvStore {
   setPreviewZoom: (zoom: PreviewZoom) => void;
   updateSettings: (patch: Partial<UserSettings>) => void;
   resetSettings: () => void;
+  toggleSelectedRepoId: (id: string) => void;
+  clearSelectedRepoIds: () => void;
   setJobDescription: (jd: string) => void;
   setOverflow: (height: number, overflowing: boolean) => void;
   setBackendHealth: (health: HealthResponse | null, error?: string | null) => void;
@@ -323,6 +326,7 @@ export const useCvStore = create<CvStore>()(
         pageMode: 'single',
         previewZoom: 'fit',
         settings: DEFAULT_USER_SETTINGS,
+        selectedRepoIds: [],
         isOverflowing: false,
         sheetHeight: 0,
         backendHealth: null,
@@ -338,6 +342,13 @@ export const useCvStore = create<CvStore>()(
         updateSettings: (patch) =>
           set((state) => ({ settings: { ...state.settings, ...patch } })),
         resetSettings: () => set({ settings: DEFAULT_USER_SETTINGS }),
+        toggleSelectedRepoId: (id) =>
+          set((state) => ({
+            selectedRepoIds: state.selectedRepoIds.includes(id)
+              ? state.selectedRepoIds.filter((r) => r !== id)
+              : [...state.selectedRepoIds, id],
+          })),
+        clearSelectedRepoIds: () => set({ selectedRepoIds: [] }),
         setJobDescription: (jobDescription) =>
           set((state) => ({
             jobDescription,

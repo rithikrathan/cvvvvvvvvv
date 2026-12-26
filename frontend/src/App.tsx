@@ -38,6 +38,9 @@ export default function App() {
   const previewZoom = useCvStore((s) => s.previewZoom);
   const sheetHeight = useCvStore((s) => s.sheetHeight);
   const settings = useCvStore((s) => s.settings);
+  const backendHealth = useCvStore((s) => s.backendHealth);
+  const jobDescription = useCvStore((s) => s.jobDescription);
+  const setAtsReport = useCvStore((s) => s.setAtsReport);
   const setBackendHealth = useCvStore((s) => s.setBackendHealth);
 
   const sheetRef = useRef<HTMLElement>(null);
@@ -65,6 +68,26 @@ export default function App() {
       cancelled = true;
     };
   }, [settings.backendUrl, setBackendHealth]);
+
+  // Phase 4 live editing loop: debounced deterministic Rust ATS re-scoring while online
+  useEffect(() => {
+    if (!backendHealth) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .scoreAts(cv, jobDescription, settings.backendUrl)
+        .then((report) => {
+          if (!cancelled) setAtsReport(report);
+        })
+        .catch(() => {
+          // Local scorer stays active if the request fails
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [cv, jobDescription, backendHealth, settings.backendUrl, setAtsReport]);
 
   // Scale A4 sheet smoothly to fit viewport width when in 'fit' zoom mode
   useEffect(() => {

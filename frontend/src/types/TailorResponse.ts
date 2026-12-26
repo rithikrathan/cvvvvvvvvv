@@ -2,4 +2,4 @@
 import type { AtsReport } from "./AtsReport";
 import type { CvDocument } from "./CvDocument";
 
-export type TailorResponse = { cv: CvDocument, ats_report: AtsReport, };
+export type TailorResponse = { cv: CvDocument, ats_report: AtsReport, history_id: string, llm_provider: string, llm_model: string, };

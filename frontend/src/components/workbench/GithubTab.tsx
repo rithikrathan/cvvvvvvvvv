@@ -1,4 +1,4 @@
-import { Plus, RefreshCw, Search } from 'lucide-react';
+import { Check, Plus, RefreshCw, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
 import { useCvStore } from '../../store/useCvStore';
@@ -7,18 +7,22 @@ import type { CachedGithubRepo } from '../../types/CachedGithubRepo';
 export function GithubTab() {
   const addProject = useCvStore((s) => s.addProject);
   const jumpToSection = useCvStore((s) => s.jumpToSection);
+  const settings = useCvStore((s) => s.settings);
+  const selectedRepoIds = useCvStore((s) => s.selectedRepoIds);
+  const toggleSelectedRepoId = useCvStore((s) => s.toggleSelectedRepoId);
 
   const [username, setUsername] = useState('rithikrathan');
   const [forceRefresh, setForceRefresh] = useState(false);
   const [query, setQuery] = useState('');
   const [repos, setRepos] = useState<CachedGithubRepo[]>([]);
+  const [expandedReadme, setExpandedReadme] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     api
-      .listGithubRepos()
+      .listGithubRepos(settings.backendUrl)
       .then((data) => {
         if (!cancelled) setRepos(data);
       })
@@ -28,19 +32,32 @@ export function GithubTab() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [settings.backendUrl]);
 
   const handleSync = async () => {
     setLoading(true);
     setStatus(null);
     try {
-      const data = await api.syncGithub(username.trim(), forceRefresh);
+      const data = await api.syncGithub(username.trim(), forceRefresh, settings.backendUrl);
       setRepos(data);
-      setStatus(`Synced ${data.length} repos into SQLite.`);
+      setStatus(`Synced ${data.length} repos (24h SQLite cache updated).`);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : 'Request failed');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleToggleEligible = async (repo: CachedGithubRepo) => {
+    try {
+      const updated = await api.setGithubRepoEligible(
+        repo.id,
+        !repo.eligible,
+        settings.backendUrl
+      );
+      setRepos((prev) => prev.map((r) => (r.id === repo.id ? updated : r)));
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : 'Failed to update repo eligibility');
     }
   };
 
@@ -72,8 +89,8 @@ export function GithubTab() {
       <section className="panel-card">
         <h3 className="panel-title">GitHub Repo Cache</h3>
         <p className="panel-hint">
-          Sync public non-fork repos, languages, topics, and capped (~1,500 chars) README excerpts
-          into SQLite (24h TTL) via <code>POST /api/github/sync</code>.
+          Syncs public non-fork repos, languages, topics, and capped (~1,500 chars) README excerpts
+          into SQLite (24h TTL). Pin repos to force-include them in JD tailoring.
         </p>
         <div className="form-stack">
           <div className="inline-add-row">
@@ -87,7 +104,7 @@ export function GithubTab() {
               type="button"
               className="btn btn-primary btn-sm"
               disabled={loading || !username.trim()}
-              onClick={handleSync}
+              onClick={() => void handleSync()}
             >
               <RefreshCw size={13} />
               {loading ? 'Syncing…' : 'Sync'}
@@ -108,6 +125,9 @@ export function GithubTab() {
       <section className="panel-card">
         <div className="panel-head-row">
           <h3 className="panel-title">Cached Repos ({filtered.length})</h3>
+          {selectedRepoIds.length > 0 && (
+            <span className="count-pill">{selectedRepoIds.length} pinned</span>
+          )}
         </div>
         {repos.length > 0 && (
           <div className="search-wrap">
@@ -122,36 +142,70 @@ export function GithubTab() {
         )}
         {filtered.length === 0 ? (
           <p className="panel-hint">
-            No cached repos yet. Once Phase 2 is active, synced repos appear here with a one-click{' '}
-            <strong>Add to CV</strong> action.
+            No cached repos yet. Click <strong>Sync</strong> above with the Rust backend running to
+            pull public repos from GitHub.
           </p>
         ) : (
           <div className="item-list">
-            {filtered.map((repo) => (
-              <div key={repo.id} className="editor-card">
-                <div className="editor-card-top">
-                  <div className="toggle-name">{repo.name}</div>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={() => handleInsertRepo(repo)}
-                  >
-                    <Plus size={12} />
-                    Add to CV
-                  </button>
+            {filtered.map((repo) => {
+              const pinned = selectedRepoIds.includes(repo.id);
+              const showReadme = expandedReadme === repo.id;
+              return (
+                <div key={repo.id} className={`editor-card ${repo.eligible ? '' : 'is-off'}`}>
+                  <div className="editor-card-top">
+                    <label className="toggle-header" title="Include in automatic JD pre-filtering">
+                      <input
+                        type="checkbox"
+                        checked={repo.eligible}
+                        onChange={() => void handleToggleEligible(repo)}
+                      />
+                      <span className="toggle-name">{repo.name}</span>
+                    </label>
+                    <div className="mini-actions">
+                      <button
+                        type="button"
+                        className={`btn btn-xs ${pinned ? 'btn-primary' : 'btn-ghost'}`}
+                        onClick={() => toggleSelectedRepoId(repo.id)}
+                        title="Pin repo for the next JD tailor run"
+                      >
+                        {pinned && <Check size={11} />}
+                        {pinned ? 'Pinned' : 'Pin'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        onClick={() => handleInsertRepo(repo)}
+                      >
+                        <Plus size={12} />
+                        CV
+                      </button>
+                    </div>
+                  </div>
+                  <div className="toggle-sub">{repo.description ?? 'No description'}</div>
+                  <div className="chip-list">
+                    {repo.language && <span className="source-badge">{repo.language}</span>}
+                    <span className="count-pill">★ {repo.stars}</span>
+                    {repo.topics.slice(0, 4).map((t) => (
+                      <span key={t} className="count-pill">
+                        {t}
+                      </span>
+                    ))}
+                    {repo.readme_excerpt && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        onClick={() => setExpandedReadme(showReadme ? null : repo.id)}
+                      >
+                        {showReadme ? 'Hide README' : 'README'}
+                      </button>
+                    )}
+                  </div>
+                  {showReadme && repo.readme_excerpt && (
+                    <pre className="readme-preview">{repo.readme_excerpt}</pre>
+                  )}
                 </div>
-                <div className="toggle-sub">{repo.description ?? 'No description'}</div>
-                <div className="chip-list">
-                  {repo.language && <span className="source-badge">{repo.language}</span>}
-                  <span className="count-pill">★ {repo.stars}</span>
-                  {repo.topics.slice(0, 4).map((t) => (
-                    <span key={t} className="count-pill">
-                      {t}
-                    </span>
-                  ))}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

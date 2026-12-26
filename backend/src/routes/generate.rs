@@ -1,13 +1,18 @@
-use axum::{extract::State, Json};
+use axum::{
+    extract::{Path, State},
+    Json,
+};
 
 use crate::{
     ats, db,
     error::{AppError, AppResult},
-    models::{AtsReport, AtsScoreRequest, TailorRequest, TailorResponse},
+    models::{
+        AtsReport, AtsScoreRequest, TailorRequest, TailorResponse, TailoredCvHistoryItem,
+    },
     tailor, AppState,
 };
 
-/// POST /api/tailor — Run LLM tailoring pass (Phase 3) against a job description.
+/// POST /api/tailor — Run LLM tailoring pass against a job description and persist history.
 pub async fn tailor_cv(
     State(state): State<AppState>,
     Json(req): Json<TailorRequest>,
@@ -20,11 +25,11 @@ pub async fn tailor_cv(
 
     let base_cv = db::get_base_cv(&state.pool)
         .await?
-        .ok_or_else(|| AppError::NotFound("No base CV found; parse one first".to_string()))?;
+        .ok_or_else(|| AppError::NotFound("No base CV found; save or parse one first".to_string()))?;
     let repos = db::list_github_repos(&state.pool).await?;
     let extras = db::list_extras(&state.pool, None).await?;
 
-    let response = tailor::tailor_cv(
+    let output = tailor::tailor_cv(
         &state.http,
         &state.config.llm,
         &base_cv,
@@ -34,7 +39,43 @@ pub async fn tailor_cv(
     )
     .await?;
 
-    Ok(Json(response))
+    let history_id = db::save_tailored_cv(
+        &state.pool,
+        &req.job_description,
+        &output.cv,
+        &output.ats_report,
+        &output.provider_name,
+        &output.model_name,
+    )
+    .await?;
+
+    Ok(Json(TailorResponse {
+        cv: output.cv,
+        ats_report: output.ats_report,
+        history_id,
+        llm_provider: output.provider_name,
+        llm_model: output.model_name,
+    }))
+}
+
+/// GET /api/tailor/history — List recent tailored CV runs from SQLite.
+pub async fn list_history(
+    State(state): State<AppState>,
+) -> AppResult<Json<Vec<TailoredCvHistoryItem>>> {
+    let items = db::list_tailored_cvs(&state.pool, 25).await?;
+    Ok(Json(items))
+}
+
+/// DELETE /api/tailor/history/{id} — Remove a saved tailored CV history entry.
+pub async fn delete_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let deleted = db::delete_tailored_cv(&state.pool, &id).await?;
+    if !deleted {
+        return Err(AppError::NotFound(format!("History entry '{id}' not found")));
+    }
+    Ok(Json(serde_json::json!({ "deleted": true, "id": id })))
 }
 
 /// POST /api/ats/score — Pure Rust deterministic ATS scoring without any LLM call.

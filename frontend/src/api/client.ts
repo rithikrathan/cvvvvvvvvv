@@ -4,6 +4,7 @@ import type { CreateExtraRequest } from '../types/CreateExtraRequest';
 import type { CvDocument } from '../types/CvDocument';
 import type { ExtraEntry } from '../types/ExtraEntry';
 import type { HealthResponse } from '../types/HealthResponse';
+import type { TailoredCvHistoryItem } from '../types/TailoredCvHistoryItem';
 import type { TailorRequest } from '../types/TailorRequest';
 import type { TailorResponse } from '../types/TailorResponse';
 
@@ -37,6 +38,16 @@ export const api = {
   health: (baseUrl?: string) => request<HealthResponse>('/api/health', undefined, baseUrl),
 
   getBaseCv: (baseUrl?: string) => request<CvDocument | null>('/api/cv', undefined, baseUrl),
+
+  saveCv: (cv: CvDocument, baseUrl?: string) =>
+    request<CvDocument>(
+      '/api/cv/save',
+      {
+        method: 'POST',
+        body: JSON.stringify(cv),
+      },
+      baseUrl
+    ),
 
   parseCv: (rawText: string, baseUrl?: string) =>
     request<CvDocument>(
@@ -87,12 +98,34 @@ export const api = {
       baseUrl
     ),
 
+  setGithubRepoEligible: (id: string, eligible: boolean, baseUrl?: string) =>
+    request<CachedGithubRepo>(
+      `/api/github/repos/${encodeURIComponent(id)}/eligible`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ eligible }),
+      },
+      baseUrl
+    ),
+
   tailor: (payload: TailorRequest, baseUrl?: string) =>
     request<TailorResponse>(
       '/api/tailor',
       {
         method: 'POST',
         body: JSON.stringify(payload),
+      },
+      baseUrl
+    ),
+
+  listTailorHistory: (baseUrl?: string) =>
+    request<TailoredCvHistoryItem[]>('/api/tailor/history', undefined, baseUrl),
+
+  deleteTailorHistory: (id: string, baseUrl?: string) =>
+    request<{ deleted: boolean; id: string }>(
+      `/api/tailor/history/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
       },
       baseUrl
     ),

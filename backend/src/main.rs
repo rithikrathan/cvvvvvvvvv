@@ -12,7 +12,7 @@ use std::net::SocketAddr;
 
 use axum::{
     http::{HeaderValue, Method},
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use tower_http::{cors::CorsLayer, trace::TraceLayer};
@@ -70,7 +70,13 @@ async fn main() -> anyhow::Result<()> {
                 .parse::<HeaderValue>()
                 .unwrap_or_else(|_| HeaderValue::from_static("http://localhost:5173")),
         )
-        .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::OPTIONS])
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ])
         .allow_headers([axum::http::header::CONTENT_TYPE]);
 
     let state = AppState {
@@ -82,6 +88,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/api/health", get(health))
         .route("/api/cv", get(routes::profile::get_base_cv))
+        .route("/api/cv/save", post(routes::profile::save_base_cv))
         .route("/api/cv/parse", post(routes::profile::parse_cv))
         .route(
             "/api/extras",
@@ -90,7 +97,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/extras/{id}", delete(routes::profile::delete_extra))
         .route("/api/github/repos", get(routes::github::list_repos))
         .route("/api/github/sync", post(routes::github::sync_repos))
+        .route(
+            "/api/github/repos/{id}/eligible",
+            patch(routes::github::update_repo_eligibility),
+        )
         .route("/api/tailor", post(routes::generate::tailor_cv))
+        .route("/api/tailor/history", get(routes::generate::list_history))
+        .route(
+            "/api/tailor/history/{id}",
+            delete(routes::generate::delete_history),
+        )
         .route("/api/ats/score", post(routes::generate::score_ats))
         .layer(cors)
         .layer(TraceLayer::new_for_http())

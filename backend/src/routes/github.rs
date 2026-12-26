@@ -1,10 +1,13 @@
-use axum::{extract::State, Json};
+use axum::{
+    extract::{Path, State},
+    Json,
+};
 
 use crate::{
     db,
     error::{AppError, AppResult},
     github,
-    models::{CachedGithubRepo, GithubSyncRequest},
+    models::{CachedGithubRepo, GithubSyncRequest, UpdateRepoEligibilityRequest},
     AppState,
 };
 
@@ -34,4 +37,16 @@ pub async fn sync_repos(
     .await?;
 
     Ok(Json(repos))
+}
+
+/// PATCH /api/github/repos/{id}/eligible — Persist whether a cached repo is eligible for tailoring.
+pub async fn update_repo_eligibility(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateRepoEligibilityRequest>,
+) -> AppResult<Json<CachedGithubRepo>> {
+    let updated = db::set_github_repo_eligible(&state.pool, &id, req.eligible)
+        .await?
+        .ok_or_else(|| AppError::NotFound(format!("GitHub repo '{id}' not found")))?;
+    Ok(Json(updated))
 }

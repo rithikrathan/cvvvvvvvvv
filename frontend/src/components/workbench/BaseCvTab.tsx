@@ -41,6 +41,7 @@ function serializeToDelimited(cv: CvDocument): string {
 export function BaseCvTab() {
   const cv = useCvStore((s) => s.cv);
   const setCv = useCvStore((s) => s.setCv);
+  const backendUrl = useCvStore((s) => s.settings.backendUrl);
   const [rawText, setRawText] = useState('');
   const [status, setStatus] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -63,7 +64,7 @@ export function BaseCvTab() {
     setLoading(true);
     setStatus(null);
     try {
-      const parsed = await api.parseCv(rawText);
+      const parsed = await api.parseCv(rawText, backendUrl);
       setCv(parsed);
       setStatus('Base CV parsed and saved to SQLite.');
     } catch (err) {

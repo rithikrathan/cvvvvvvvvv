@@ -22,6 +22,16 @@ pub async fn get_base_cv(State(state): State<AppState>) -> AppResult<Json<Option
     Ok(Json(doc))
 }
 
+/// POST /api/cv/save — Persist the active edited CvDocument directly as the base profile.
+pub async fn save_base_cv(
+    State(state): State<AppState>,
+    Json(doc): Json<CvDocument>,
+) -> AppResult<Json<CvDocument>> {
+    let raw = serde_json::to_string_pretty(&doc)?;
+    db::upsert_base_cv(&state.pool, &raw, &doc).await?;
+    Ok(Json(doc))
+}
+
 /// POST /api/cv/parse — Parse raw `__`-delimited pure-text CV and save as base profile.
 pub async fn parse_cv(
     State(state): State<AppState>,

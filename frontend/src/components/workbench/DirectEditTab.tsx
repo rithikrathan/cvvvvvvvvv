@@ -1,5 +1,6 @@
-import { Download, Plus, Upload } from 'lucide-react';
-import { type ChangeEvent, useRef } from 'react';
+import { Download, Plus, Save, Upload } from 'lucide-react';
+import { type ChangeEvent, useRef, useState } from 'react';
+import { api } from '../../api/client';
 import { useCvStore } from '../../store/useCvStore';
 import type { CvDocument } from '../../types/CvDocument';
 import {
@@ -14,6 +15,9 @@ export function DirectEditTab() {
   const activeSection = useCvStore((s) => s.activeSection);
   const setActiveSection = useCvStore((s) => s.setActiveSection);
   const setCv = useCvStore((s) => s.setCv);
+  const backendUrl = useCvStore((s) => s.settings.backendUrl);
+  const backendHealth = useCvStore((s) => s.backendHealth);
+  const [saveMsg, setSaveMsg] = useState<string | null>(null);
 
   const updateHeader = useCvStore((s) => s.updateHeader);
   const addHeaderLink = useCvStore((s) => s.addHeaderLink);
@@ -99,12 +103,31 @@ export function DirectEditTab() {
     e.target.value = '';
   };
 
+  const handleSaveToDb = async () => {
+    setSaveMsg(null);
+    try {
+      await api.saveCv(cv, backendUrl);
+      setSaveMsg('Saved to SQLite');
+      window.setTimeout(() => setSaveMsg(null), 2200);
+    } catch {
+      setSaveMsg('API offline');
+    }
+  };
+
   return (
     <div className="tab-pane">
-      {/* Quick JSON Backup Row */}
+      {/* Quick JSON Backup & DB Save Row */}
       <div className="utility-bar">
-        <span className="utility-hint">Auto-saved locally · Click any preview section to jump</span>
+        <span className="utility-hint">
+          {saveMsg ?? 'Auto-saved locally · Tap preview section to jump'}
+        </span>
         <div className="utility-actions">
+          {backendHealth && (
+            <button type="button" className="btn btn-primary btn-xs" onClick={() => void handleSaveToDb()}>
+              <Save size={12} />
+              Save DB
+            </button>
+          )}
           <button type="button" className="btn btn-ghost btn-xs" onClick={handleExportJson}>
             <Download size={12} />
             JSON

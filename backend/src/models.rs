@@ -245,6 +245,26 @@ pub struct LlmOverride {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
+pub struct UpdateRepoEligibilityRequest {
+    pub eligible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct TailoredCvHistoryItem {
+    pub id: String,
+    pub job_title: Option<String>,
+    pub company: Option<String>,
+    pub job_description: String,
+    pub document: CvDocument,
+    pub ats_report: AtsReport,
+    pub llm_provider: Option<String>,
+    pub llm_model: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct TailorRequest {
     pub job_description: String,
     pub selected_repo_ids: Vec<String>,
@@ -257,6 +277,9 @@ pub struct TailorRequest {
 pub struct TailorResponse {
     pub cv: CvDocument,
     pub ats_report: AtsReport,
+    pub history_id: String,
+    pub llm_provider: String,
+    pub llm_model: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

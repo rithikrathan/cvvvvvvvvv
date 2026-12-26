@@ -1,12 +1,15 @@
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
+  ArrowUpDown,
   Bold,
-  ChevronDown,
   ChevronRight,
   Code,
   Columns2,
   Download,
+  Eye,
+  EyeOff,
   IndentDecrease,
   IndentIncrease,
   Italic,
@@ -16,13 +19,16 @@ import {
   Scissors,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { type ChangeEvent, useRef, useState } from 'react';
 import { api } from '../../api/client';
 import { ensureV2CvDocument } from '../../data/mockCv';
 import { countWords, MAX_NODE_DEPTH, useCvStore } from '../../store/useCvStore';
 import type { CvNode } from '../../types/CvNode';
+import type { CvSection } from '../../types/CvSection';
 import type { SectionKind } from '../../types/SectionKind';
+import { stripMarkdown } from '../../utils/inlineMarkdown';
 
 const SECTION_KIND_OPTIONS: Array<{ kind: SectionKind; label: string }> = [
   { kind: 'about', label: 'About' },
@@ -36,281 +42,166 @@ const SECTION_KIND_OPTIONS: Array<{ kind: SectionKind; label: string }> = [
   { kind: 'custom', label: 'Custom' },
 ];
 
-interface TreeNodeEditorProps {
-  sectionId: string;
+function findNodeById(nodes: CvNode[], id: string): { node: CvNode; depth: number } | null {
+  const walk = (arr: CvNode[], depth: number): { node: CvNode; depth: number } | null => {
+    for (const n of arr) {
+      if (n.id === id) return { node: n, depth };
+      const found = walk(n.children, depth + 1);
+      if (found) return found;
+    }
+    return null;
+  };
+  return walk(nodes, 0);
+}
+
+function countAllNodes(nodes: CvNode[]): { total: number; shown: number } {
+  let total = 0;
+  let shown = 0;
+  const walk = (arr: CvNode[], parentShown: boolean) => {
+    for (const n of arr) {
+      total += 1;
+      const isShown = parentShown && n.included;
+      if (isShown) shown += 1;
+      if (n.children.length) walk(n.children, isShown);
+    }
+  };
+  walk(nodes, true);
+  return { total, shown };
+}
+
+function nodePreviewText(node: CvNode): string {
+  const parts: string[] = [];
+  if (node.text.trim()) parts.push(stripMarkdown(node.text));
+  else if (node.meta.proficiency) parts.push(node.meta.proficiency);
+  else if (node.meta.tech_stack.length) parts.push(node.meta.tech_stack.join(', '));
+  return parts.join(' · ') || 'Empty entry';
+}
+
+interface OutlineRowProps {
+  section: CvSection;
   node: CvNode;
   depth: number;
   index: number;
   siblingCount: number;
+  reorderMode: boolean;
+  onSelect: (nodeId: string) => void;
 }
 
-function TreeNodeEditor({
-  sectionId,
+function OutlineRow({
+  section,
   node,
   depth,
   index,
   siblingCount,
-}: TreeNodeEditorProps) {
+  reorderMode,
+  onSelect,
+}: OutlineRowProps) {
   const updateNode = useCvStore((s) => s.updateNode);
-  const updateNodeMeta = useCvStore((s) => s.updateNodeMeta);
-  const removeNode = useCvStore((s) => s.removeNode);
   const moveNode = useCvStore((s) => s.moveNode);
   const indentNode = useCvStore((s) => s.indentNode);
   const outdentNode = useCvStore((s) => s.outdentNode);
-  const addNode = useCvStore((s) => s.addNode);
 
-  const [expanded, setExpanded] = useState(depth === 0 && node.children.length > 0);
-  const [showMeta, setShowMeta] = useState(false);
-
-  const applyWrap = (prefix: string, suffix: string) => {
-    const next = node.text ? `${node.text} ${prefix}text${suffix}` : `${prefix}text${suffix}`;
-    updateNode(sectionId, node.id, { text: next });
-  };
-
-  const words = countWords(node.text);
-  const isBulletOver = (node.kind === 'bullet' || node.kind === 'detail') && words > 22;
+  const title = node.label?.trim() || stripMarkdown(node.text).slice(0, 42) || 'Untitled';
+  const showSub = Boolean(node.label?.trim());
+  const sub = showSub ? nodePreviewText(node) : '';
 
   return (
-    <div
-      className={`tree-node depth-${depth} ${node.included ? '' : 'is-off'}`}
-      data-depth={depth}
-    >
-      <div className="tree-node-top">
-        <div className="tree-node-left">
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setExpanded((v) => !v)}
-            aria-label={expanded ? 'Collapse children' : 'Expand children'}
-          >
-            {node.children.length > 0 ? (
-              expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />
-            ) : (
-              <span className="depth-dot" />
-            )}
-          </button>
-          <input
-            type="checkbox"
-            checked={node.included}
-            onChange={() => updateNode(sectionId, node.id, { included: !node.included })}
-            title="Show/hide entry"
-          />
-          <span className="tree-level-badge">L{depth + 1}</span>
-          <span className={`source-badge source-${node.source}`}>{node.source}</span>
+    <div className="ol-node-group">
+      <div
+        className={`ol-row ol-depth-${depth} ${node.included ? '' : 'is-hidden'}`}
+        onClick={() => {
+          if (!reorderMode) onSelect(node.id);
+        }}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (!reorderMode && (e.key === 'Enter' || e.key === ' ')) {
+            e.preventDefault();
+            onSelect(node.id);
+          }
+        }}
+      >
+        <button
+          type="button"
+          className="ol-vis-btn"
+          title={node.included ? 'Hide from CV' : 'Show in CV'}
+          aria-label={node.included ? 'Hide from CV' : 'Show in CV'}
+          onClick={(e) => {
+            e.stopPropagation();
+            updateNode(section.id, node.id, { included: !node.included });
+          }}
+        >
+          {node.included ? <Eye size={14} /> : <EyeOff size={14} />}
+        </button>
+
+        <div className="ol-row-main">
+          <div className="ol-row-title">{title}</div>
+          {sub && <div className="ol-row-sub">{sub}</div>}
         </div>
 
-        <div className="mini-actions">
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={index === 0}
-            onClick={() => moveNode(sectionId, node.id, -1)}
-            title="Move up"
-            aria-label="Move up"
-          >
-            <ArrowUp size={13} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={index === siblingCount - 1}
-            onClick={() => moveNode(sectionId, node.id, 1)}
-            title="Move down"
-            aria-label="Move down"
-          >
-            <ArrowDown size={13} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={depth === 0}
-            onClick={() => outdentNode(sectionId, node.id)}
-            title="Outdent (move up one level)"
-            aria-label="Outdent"
-          >
-            <IndentDecrease size={13} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            disabled={index === 0 || depth + 1 >= MAX_NODE_DEPTH}
-            onClick={() => indentNode(sectionId, node.id)}
-            title="Indent (nest under previous sibling)"
-            aria-label="Indent"
-          >
-            <IndentIncrease size={13} />
-          </button>
-          <button
-            type="button"
-            className="icon-btn icon-btn-danger"
-            onClick={() => removeNode(sectionId, node.id)}
-            title="Delete node"
-            aria-label="Delete"
-          >
-            <Trash2 size={13} />
-          </button>
-        </div>
-      </div>
-
-      <div className="tree-node-fields">
-        <input
-          className="field-input field-sm"
-          placeholder={depth === 0 ? 'Label / Title / Category (optional)' : 'Bold lead-in (optional)'}
-          value={node.label ?? ''}
-          onChange={(e) => updateNode(sectionId, node.id, { label: e.target.value || null })}
-        />
-
-        <div className="md-toolbar">
-          <span className="field-label">Markdown text</span>
-          <div className="md-btns">
+        {reorderMode ? (
+          <div className="ol-reorder-btns" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className="md-btn"
-              title="Append **bold**"
-              onClick={() => applyWrap('**', '**')}
+              className="ol-ctrl"
+              disabled={index === 0}
+              onClick={() => moveNode(section.id, node.id, -1)}
+              aria-label="Move up"
             >
-              <Bold size={11} />
+              <ArrowUp size={13} />
             </button>
             <button
               type="button"
-              className="md-btn"
-              title="Append *italic*"
-              onClick={() => applyWrap('*', '*')}
+              className="ol-ctrl"
+              disabled={index === siblingCount - 1}
+              onClick={() => moveNode(section.id, node.id, 1)}
+              aria-label="Move down"
             >
-              <Italic size={11} />
+              <ArrowDown size={13} />
             </button>
             <button
               type="button"
-              className="md-btn"
-              title="Append `code`"
-              onClick={() => applyWrap('`', '`')}
+              className="ol-ctrl"
+              disabled={depth === 0}
+              onClick={() => outdentNode(section.id, node.id)}
+              aria-label="Outdent"
+              title="Outdent"
             >
-              <Code size={11} />
+              <IndentDecrease size={13} />
             </button>
             <button
               type="button"
-              className="md-btn"
-              title="Append [label](https://...)"
-              onClick={() => applyWrap('[', '](https://example.com)')}
+              className="ol-ctrl"
+              disabled={index === 0 || depth + 1 >= MAX_NODE_DEPTH}
+              onClick={() => indentNode(section.id, node.id)}
+              aria-label="Indent"
+              title="Indent"
             >
-              <Link2 size={11} />
+              <IndentIncrease size={13} />
             </button>
-            <span className={`word-tag ${isBulletOver ? 'is-over' : ''}`}>{words}w</span>
           </div>
-        </div>
-
-        <textarea
-          className={`field-textarea field-sm ${isBulletOver ? 'field-warn' : ''}`}
-          rows={depth === 0 ? 2 : 1}
-          placeholder="Content (supports **bold**, *italic*, `code`, [label](url))..."
-          value={node.text}
-          onChange={(e) => updateNode(sectionId, node.id, { text: e.target.value })}
-        />
-
-        <div className="tree-footer-btns">
-          <button
-            type="button"
-            className="btn btn-ghost btn-xs"
-            onClick={() => setShowMeta((v) => !v)}
-          >
-            {showMeta ? 'Hide details' : 'Details / tags'}
-          </button>
-          {depth + 1 < MAX_NODE_DEPTH && (
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={() => {
-                addNode(sectionId, node.id, {
-                  kind: depth === 0 ? 'bullet' : 'detail',
-                  label: null,
-                  text: '',
-                });
-                setExpanded(true);
-              }}
-            >
-              <Plus size={11} />
-              Child
-            </button>
-          )}
-        </div>
-
-        {showMeta && (
-          <div className="meta-drawer grid-2">
-            <input
-              className="field-input field-sm"
-              placeholder="Tag (AI, Backend…)"
-              value={node.meta.tag ?? ''}
-              onChange={(e) => updateNodeMeta(sectionId, node.id, { tag: e.target.value || null })}
-            />
-            <input
-              className="field-input field-sm"
-              placeholder="Location"
-              value={node.meta.location ?? ''}
-              onChange={(e) =>
-                updateNodeMeta(sectionId, node.id, { location: e.target.value || null })
-              }
-            />
-            <input
-              className="field-input field-sm"
-              placeholder="Start year / date"
-              value={node.meta.start_date ?? ''}
-              onChange={(e) =>
-                updateNodeMeta(sectionId, node.id, { start_date: e.target.value || null })
-              }
-            />
-            <input
-              className="field-input field-sm"
-              placeholder="End year / Present"
-              value={node.meta.end_date ?? ''}
-              onChange={(e) =>
-                updateNodeMeta(sectionId, node.id, { end_date: e.target.value || null })
-              }
-            />
-            <input
-              className="field-input field-sm"
-              placeholder="Proficiency / Note (*pursuing)"
-              value={node.meta.proficiency ?? node.meta.note ?? ''}
-              onChange={(e) => {
-                const v = e.target.value || null;
-                updateNodeMeta(sectionId, node.id, {
-                  proficiency: node.kind === 'language' ? v : node.meta.proficiency,
-                  note: node.kind === 'education' ? v : node.meta.note,
-                });
-              }}
-            />
-            <input
-              className="field-input field-sm"
-              placeholder="URL (https://...)"
-              value={node.meta.url ?? ''}
-              onChange={(e) => updateNodeMeta(sectionId, node.id, { url: e.target.value || null })}
-            />
-            <input
-              className="field-input field-sm grid-span-2"
-              placeholder="Tech stack / tags (comma-separated)"
-              value={node.meta.tech_stack.join(', ')}
-              onChange={(e) =>
-                updateNodeMeta(sectionId, node.id, {
-                  tech_stack: e.target.value
-                    .split(',')
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })
-              }
-            />
+        ) : (
+          <div className="ol-row-end">
+            {node.children.length > 0 && (
+              <span className="ol-child-count">{node.children.length}</span>
+            )}
+            <ChevronRight size={15} className="ol-chev" />
           </div>
         )}
       </div>
 
-      {expanded && node.children.length > 0 && (
-        <div className="tree-children">
-          {node.children.map((child, idx) => (
-            <TreeNodeEditor
+      {node.children.length > 0 && (
+        <div className="ol-children">
+          {node.children.map((child, ci) => (
+            <OutlineRow
               key={child.id}
-              sectionId={sectionId}
+              section={section}
               node={child}
               depth={depth + 1}
-              index={idx}
+              index={ci}
               siblingCount={node.children.length}
+              reorderMode={reorderMode}
+              onSelect={onSelect}
             />
           ))}
         </div>
@@ -319,6 +210,250 @@ function TreeNodeEditor({
   );
 }
 
+/** Focused single-node editor modal/pane so editing never crowds the outline list. */
+function NodeEditorSheet({
+  sectionId,
+  node,
+  depth,
+  onClose,
+}: {
+  sectionId: string;
+  node: CvNode;
+  depth: number;
+  onClose: () => void;
+}) {
+  const updateNode = useCvStore((s) => s.updateNode);
+  const updateNodeMeta = useCvStore((s) => s.updateNodeMeta);
+  const removeNode = useCvStore((s) => s.removeNode);
+  const addNode = useCvStore((s) => s.addNode);
+
+  const [showMeta, setShowMeta] = useState(
+    Boolean(
+      node.meta.tag ||
+        node.meta.location ||
+        node.meta.start_date ||
+        node.meta.end_date ||
+        node.meta.url ||
+        node.meta.proficiency ||
+        node.meta.note ||
+        node.meta.tech_stack.length
+    )
+  );
+
+  const wrapMd = (prefix: string, suffix: string) => {
+    const next = node.text ? `${node.text} ${prefix}text${suffix}` : `${prefix}text${suffix}`;
+    updateNode(sectionId, node.id, { text: next });
+  };
+
+  const words = countWords(node.text);
+  const isBulletOver = (node.kind === 'bullet' || node.kind === 'detail') && words > 22;
+
+  return (
+    <div className="ol-sheet-backdrop" onClick={onClose}>
+      <div className="ol-sheet" onClick={(e) => e.stopPropagation()}>
+        <div className="ol-sheet-head">
+          <div className="row-actions">
+            <span className="tree-level-badge">Level {depth + 1}</span>
+            <span className={`source-badge source-${node.source}`}>{node.source}</span>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="ol-sheet-body">
+          <label className="field-group">
+            <span className="field-label">Title / Label (bold lead-in, optional)</span>
+            <input
+              className="field-input"
+              placeholder="e.g. RoguePM, NPTEL, Embedded Intern"
+              value={node.label ?? ''}
+              onChange={(e) => updateNode(sectionId, node.id, { label: e.target.value || null })}
+            />
+          </label>
+
+          <div className="field-group">
+            <div className="md-toolbar">
+              <span className="field-label">Text (inline Markdown)</span>
+              <div className="md-btns">
+                <button type="button" className="md-btn" title="Bold" onClick={() => wrapMd('**', '**')}>
+                  <Bold size={12} />
+                </button>
+                <button type="button" className="md-btn" title="Italic" onClick={() => wrapMd('*', '*')}>
+                  <Italic size={12} />
+                </button>
+                <button type="button" className="md-btn" title="Code" onClick={() => wrapMd('`', '`')}>
+                  <Code size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="md-btn"
+                  title="Link"
+                  onClick={() => wrapMd('[', '](https://example.com)')}
+                >
+                  <Link2 size={12} />
+                </button>
+                <span className={`word-tag ${isBulletOver ? 'is-over' : ''}`}>{words}w</span>
+              </div>
+            </div>
+            <textarea
+              className={`field-textarea ${isBulletOver ? 'field-warn' : ''}`}
+              rows={4}
+              placeholder="Write clearly using **bold**, *italic*, `code`, or [label](url)..."
+              value={node.text}
+              onChange={(e) => updateNode(sectionId, node.id, { text: e.target.value })}
+            />
+          </div>
+
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ alignSelf: 'flex-start' }}
+            onClick={() => setShowMeta((v) => !v)}
+          >
+            {showMeta ? 'Hide extra details' : 'Show extra details (dates, tags, URL)'}
+          </button>
+
+          {showMeta && (
+            <div className="grid-2">
+              <label className="field-group">
+                <span className="field-label">Tag</span>
+                <input
+                  className="field-input field-sm"
+                  placeholder="AI, Backend…"
+                  value={node.meta.tag ?? ''}
+                  onChange={(e) =>
+                    updateNodeMeta(sectionId, node.id, { tag: e.target.value || null })
+                  }
+                />
+              </label>
+              <label className="field-group">
+                <span className="field-label">Location</span>
+                <input
+                  className="field-input field-sm"
+                  placeholder="Puducherry"
+                  value={node.meta.location ?? ''}
+                  onChange={(e) =>
+                    updateNodeMeta(sectionId, node.id, { location: e.target.value || null })
+                  }
+                />
+              </label>
+              <label className="field-group">
+                <span className="field-label">Start Date</span>
+                <input
+                  className="field-input field-sm"
+                  placeholder="2023"
+                  value={node.meta.start_date ?? ''}
+                  onChange={(e) =>
+                    updateNodeMeta(sectionId, node.id, { start_date: e.target.value || null })
+                  }
+                />
+              </label>
+              <label className="field-group">
+                <span className="field-label">End Date</span>
+                <input
+                  className="field-input field-sm"
+                  placeholder="2027 / Present"
+                  value={node.meta.end_date ?? ''}
+                  onChange={(e) =>
+                    updateNodeMeta(sectionId, node.id, { end_date: e.target.value || null })
+                  }
+                />
+              </label>
+              <label className="field-group">
+                <span className="field-label">Proficiency / Note</span>
+                <input
+                  className="field-input field-sm"
+                  placeholder="Fluent / *pursuing"
+                  value={node.meta.proficiency ?? node.meta.note ?? ''}
+                  onChange={(e) => {
+                    const v = e.target.value || null;
+                    updateNodeMeta(sectionId, node.id, {
+                      proficiency: node.kind === 'language' ? v : node.meta.proficiency,
+                      note: node.kind === 'education' ? v : node.meta.note,
+                    });
+                  }}
+                />
+              </label>
+              <label className="field-group">
+                <span className="field-label">URL</span>
+                <input
+                  className="field-input field-sm"
+                  placeholder="https://..."
+                  value={node.meta.url ?? ''}
+                  onChange={(e) =>
+                    updateNodeMeta(sectionId, node.id, { url: e.target.value || null })
+                  }
+                />
+              </label>
+              <label className="field-group grid-span-2">
+                <span className="field-label">Tech Stack (comma-separated)</span>
+                <input
+                  className="field-input field-sm"
+                  placeholder="Rust, mDNS, sshfs, TLS"
+                  value={node.meta.tech_stack.join(', ')}
+                  onChange={(e) =>
+                    updateNodeMeta(sectionId, node.id, {
+                      tech_stack: e.target.value
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    })
+                  }
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        <div className="ol-sheet-foot">
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            style={{ color: 'var(--ui-danger)' }}
+            onClick={() => {
+              removeNode(sectionId, node.id);
+              onClose();
+            }}
+          >
+            <Trash2 size={14} />
+            Delete
+          </button>
+
+          <div className="row-actions">
+            {depth + 1 < MAX_NODE_DEPTH && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  addNode(sectionId, node.id, {
+                    kind: depth === 0 ? 'bullet' : 'detail',
+                    label: null,
+                    text: '',
+                  });
+                  onClose();
+                }}
+              >
+                <Plus size={14} />
+                Sub-bullet
+              </button>
+            )}
+            <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
+              Done
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Calm, spacious Outliner + Drill-Down Editor:
+ * 1. Overview: Clean scannable list of sections (no open inputs!).
+ * 2. Section view: Single section's indented outline + Reorder toggle.
+ * 3. Node editor sheet: Focused editing for ONE entry/bullet at a time.
+ */
 export function DirectEditTab() {
   const cv = useCvStore((s) => s.cv);
   const activeSectionId = useCvStore((s) => s.activeSectionId);
@@ -340,8 +475,14 @@ export function DirectEditTab() {
   const moveSection = useCvStore((s) => s.moveSection);
   const addNode = useCvStore((s) => s.addNode);
 
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [reorderMode, setReorderMode] = useState(false);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
+  const [editingLinkIdx, setEditingLinkIdx] = useState<number | null>(null);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const currentSection = cv.sections.find((s) => s.id === activeSectionId) ?? null;
+  const viewingHeader = activeSectionId === 'header';
 
   const handleExportJson = () => {
     const blob = new Blob([JSON.stringify(cv, null, 2)], { type: 'application/json' });
@@ -359,8 +500,7 @@ export function DirectEditTab() {
     const reader = new FileReader();
     reader.onload = () => {
       try {
-        const parsed = JSON.parse(String(reader.result));
-        setCv(ensureV2CvDocument(parsed));
+        setCv(ensureV2CvDocument(JSON.parse(String(reader.result))));
       } catch {
         // Ignore invalid JSON
       }
@@ -373,40 +513,355 @@ export function DirectEditTab() {
     setSaveMsg(null);
     try {
       await api.saveCv(cv, backendUrl);
-      setSaveMsg('Saved to SQLite');
-      window.setTimeout(() => setSaveMsg(null), 2200);
+      setSaveMsg('Saved');
+      window.setTimeout(() => setSaveMsg(null), 1800);
     } catch {
-      setSaveMsg('API offline');
+      setSaveMsg('Offline');
     }
   };
 
-  return (
-    <div className="tab-pane">
-      {/* Backup / Save / Add Section bar */}
-      <div className="utility-bar">
-        <span className="utility-hint">{saveMsg ?? 'Auto-saved · 3-level tree'}</span>
-        <div className="utility-actions">
-          {backendHealth && (
+  // =========================================================================
+  // VIEW 2A: FOCUSED HEADER & CONTACT EDITOR
+  // =========================================================================
+  if (viewingHeader) {
+    return (
+      <div className="ol-view">
+        <div className="ol-nav-bar">
+          <button
+            type="button"
+            className="ol-back-btn"
+            onClick={() => {
+              setEditingLinkIdx(null);
+              setActiveSectionId('');
+            }}
+          >
+            <ArrowLeft size={16} />
+            All Sections
+          </button>
+          <span className="count-pill">Locked from AI</span>
+        </div>
+
+        <div className="ol-sec-title">Header &amp; Contact</div>
+
+        <div className="ol-card-clean">
+          <label className="field-group">
+            <span className="field-label">Full Name</span>
+            <input
+              className="field-input"
+              value={cv.header.full_name}
+              onChange={(e) => updateHeader({ full_name: e.target.value })}
+            />
+          </label>
+          <label className="field-group">
+            <span className="field-label">Degree / Headline Tag</span>
+            <input
+              className="field-input"
+              value={cv.header.degree_tag ?? ''}
+              onChange={(e) => updateHeader({ degree_tag: e.target.value || null })}
+            />
+          </label>
+          <div className="grid-2">
+            <label className="field-group">
+              <span className="field-label">Phone</span>
+              <input
+                className="field-input"
+                value={cv.header.phone ?? ''}
+                onChange={(e) => updateHeader({ phone: e.target.value || null })}
+              />
+            </label>
+            <label className="field-group">
+              <span className="field-label">Location</span>
+              <input
+                className="field-input"
+                value={cv.header.location ?? ''}
+                onChange={(e) => updateHeader({ location: e.target.value || null })}
+              />
+            </label>
+          </div>
+          <label className="field-group">
+            <span className="field-label">Email</span>
+            <input
+              className="field-input"
+              value={cv.header.email ?? ''}
+              onChange={(e) => updateHeader({ email: e.target.value || null })}
+            />
+          </label>
+        </div>
+
+        <div className="ol-group-head">
+          <span>Profile Links</span>
+          <button
+            type="button"
+            className="btn btn-primary btn-xs"
+            onClick={() => {
+              addHeaderLink();
+              setEditingLinkIdx(cv.header.links.length);
+            }}
+          >
+            <Plus size={12} />
+            Add Link
+          </button>
+        </div>
+
+        <div className="ol-list">
+          {cv.header.links.map((link, idx) => (
+            <div key={idx} className="ol-card-clean" style={{ gap: 8 }}>
+              <div className="ol-row" style={{ padding: 0, border: 'none', background: 'transparent' }} onClick={() => setEditingLinkIdx(editingLinkIdx === idx ? null : idx)}>
+                <div className="ol-row-main">
+                  <div className="ol-row-title">{link.label || `Link ${idx + 1}`}</div>
+                  <div className="ol-row-sub">{link.display || link.url}</div>
+                </div>
+                <div className="ol-reorder-btns" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="ol-ctrl"
+                    disabled={idx === 0}
+                    onClick={() => moveHeaderLink(idx, -1)}
+                    aria-label="Move link up"
+                  >
+                    <ArrowUp size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="ol-ctrl"
+                    disabled={idx === cv.header.links.length - 1}
+                    onClick={() => moveHeaderLink(idx, 1)}
+                    aria-label="Move link down"
+                  >
+                    <ArrowDown size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="ol-ctrl ol-ctrl-danger"
+                    onClick={() => removeHeaderLink(idx)}
+                    aria-label="Delete link"
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+              </div>
+
+              {editingLinkIdx === idx && (
+                <div className="grid-2" style={{ paddingTop: 6, borderTop: '1px solid var(--ui-border)' }}>
+                  <input
+                    className="field-input field-sm"
+                    placeholder="Label (LinkedIn)"
+                    value={link.label}
+                    onChange={(e) => updateHeaderLink(idx, { label: e.target.value })}
+                  />
+                  <input
+                    className="field-input field-sm"
+                    placeholder="Display text"
+                    value={link.display}
+                    onChange={(e) => updateHeaderLink(idx, { display: e.target.value })}
+                  />
+                  <input
+                    className="field-input field-sm grid-span-2"
+                    placeholder="https://..."
+                    value={link.url}
+                    onChange={(e) => updateHeaderLink(idx, { url: e.target.value })}
+                  />
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW 2B: FOCUSED SINGLE-SECTION OUTLINE
+  // =========================================================================
+  if (currentSection) {
+    const isTwoCol =
+      currentSection.layout.columns >= 2 || currentSection.layout.display === 'two_column_list';
+    const found = editingNodeId ? findNodeById(currentSection.nodes, editingNodeId) : null;
+
+    return (
+      <div className="ol-view">
+        <div className="ol-nav-bar">
+          <button
+            type="button"
+            className="ol-back-btn"
+            onClick={() => {
+              setReorderMode(false);
+              setEditingNodeId(null);
+              setActiveSectionId('');
+            }}
+          >
+            <ArrowLeft size={16} />
+            All Sections
+          </button>
+
+          <button
+            type="button"
+            className="icon-btn icon-btn-danger"
+            title="Delete section"
+            onClick={() => {
+              removeSection(currentSection.id);
+              setActiveSectionId('');
+            }}
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+
+        <div className="ol-sec-settings">
+          <input
+            className="ol-heading-input"
+            value={currentSection.heading}
+            onChange={(e) =>
+              updateSection(currentSection.id, { heading: e.target.value.toUpperCase() })
+            }
+            aria-label="Section heading"
+          />
+          <div className="ol-chip-bar">
+            <select
+              className="ol-pill-select"
+              value={currentSection.kind}
+              onChange={(e) =>
+                updateSection(currentSection.id, { kind: e.target.value as SectionKind })
+              }
+            >
+              {SECTION_KIND_OPTIONS.map((o) => (
+                <option key={o.kind} value={o.kind}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
-              className="btn btn-primary btn-xs"
-              onClick={() => void handleSaveToDb()}
+              className={`ol-chip ${isTwoCol ? 'is-on' : ''}`}
+              onClick={() =>
+                updateSectionLayout(currentSection.id, {
+                  columns: isTwoCol ? 1 : 2,
+                  display: isTwoCol ? 'bullet_list' : 'two_column_list',
+                })
+              }
             >
+              <Columns2 size={12} />
+              {isTwoCol ? '2 Col' : '1 Col'}
+            </button>
+            <button
+              type="button"
+              className={`ol-chip ${currentSection.layout.page_break_before ? 'is-on' : ''}`}
+              onClick={() =>
+                updateSectionLayout(currentSection.id, {
+                  page_break_before: !currentSection.layout.page_break_before,
+                })
+              }
+            >
+              <Scissors size={12} />
+              Break
+            </button>
+            <button
+              type="button"
+              className={`ol-chip ${reorderMode ? 'is-on' : ''}`}
+              onClick={() => setReorderMode((v) => !v)}
+            >
+              <ArrowUpDown size={12} />
+              {reorderMode ? 'Done' : 'Reorder'}
+            </button>
+          </div>
+        </div>
+
+        <div className="ol-hint">
+          {reorderMode
+            ? 'Use ↑ ↓ to reorder entries, → to nest inside the entry above, ← to promote.'
+            : 'Tap any entry to edit its text, Markdown, tags, or add sub-bullets.'}
+        </div>
+
+        <div className="ol-list">
+          {currentSection.nodes.length === 0 ? (
+            <div className="ol-empty">No entries yet. Tap <strong>+ Add Entry</strong> below.</div>
+          ) : (
+            currentSection.nodes.map((node, idx) => (
+              <OutlineRow
+                key={node.id}
+                section={currentSection}
+                node={node}
+                depth={0}
+                index={idx}
+                siblingCount={currentSection.nodes.length}
+                reorderMode={reorderMode}
+                onSelect={(id) => setEditingNodeId(id)}
+              />
+            ))
+          )}
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-primary"
+          style={{ width: '100%' }}
+          onClick={() => {
+            addNode(currentSection.id, null, {
+              kind:
+                currentSection.kind === 'projects'
+                  ? 'project'
+                  : currentSection.kind === 'experience'
+                    ? 'role'
+                    : currentSection.kind === 'education'
+                      ? 'education'
+                      : currentSection.kind === 'skills'
+                        ? 'group'
+                        : currentSection.kind === 'certifications'
+                          ? 'cert'
+                          : currentSection.kind === 'languages'
+                            ? 'language'
+                            : 'entry',
+              label: currentSection.kind === 'about' ? null : '',
+              text: '',
+            });
+            const latest = useCvStore
+              .getState()
+              .cv.sections.find((s) => s.id === currentSection.id);
+            const newest = latest?.nodes[latest.nodes.length - 1];
+            if (newest) setEditingNodeId(newest.id);
+          }}
+        >
+          <Plus size={15} />
+          Add Entry
+        </button>
+
+        {found && (
+          <NodeEditorSheet
+            sectionId={currentSection.id}
+            node={found.node}
+            depth={found.depth}
+            onClose={() => setEditingNodeId(null)}
+          />
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW 1: CLEAN STRUCTURE OVERVIEW (Default — Zero Clutter!)
+  // =========================================================================
+  return (
+    <div className="ol-view">
+      <div className="ol-nav-bar">
+        <span className="ol-overview-title">CV Outline</span>
+        <div className="row-actions">
+          {saveMsg && <span className="utility-hint">{saveMsg}</span>}
+          {backendHealth && (
+            <button type="button" className="btn btn-primary btn-xs" onClick={() => void handleSaveToDb()}>
               <Save size={12} />
-              Save DB
+              Save
             </button>
           )}
-          <button type="button" className="btn btn-ghost btn-xs" onClick={handleExportJson}>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={handleExportJson} title="Export JSON">
             <Download size={12} />
-            JSON
           </button>
           <button
             type="button"
             className="btn btn-ghost btn-xs"
             onClick={() => fileInputRef.current?.click()}
+            title="Import JSON"
           >
             <Upload size={12} />
-            Import
           </button>
           <input
             ref={fileInputRef}
@@ -418,335 +873,104 @@ export function DirectEditTab() {
         </div>
       </div>
 
-      {/* FIXED HEADER & CONTACT INFO (100% manually editable, locked from AI) */}
-      <section className={`accordion-card ${activeSectionId === 'header' ? 'is-open' : ''}`}>
-        <div className="accordion-head">
-          <button
-            type="button"
-            className="accordion-toggle"
-            onClick={() => setActiveSectionId(activeSectionId === 'header' ? '' : 'header')}
-          >
-            {activeSectionId === 'header' ? (
-              <ChevronDown size={15} />
-            ) : (
-              <ChevronRight size={15} />
-            )}
-            <span className="accordion-title">Header &amp; Contact</span>
-            <span className="count-pill">{cv.header.links.length} links</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-xs"
-            onClick={() => {
-              addHeaderLink();
-              setActiveSectionId('header');
-            }}
-          >
-            <Plus size={12} />
-            Link
-          </button>
-        </div>
-
-        {activeSectionId === 'header' && (
-          <div className="accordion-body">
-            <div className="grid-2">
-              <label className="field-group">
-                <span className="field-label">Full Name</span>
-                <input
-                  className="field-input field-sm"
-                  value={cv.header.full_name}
-                  onChange={(e) => updateHeader({ full_name: e.target.value })}
-                />
-              </label>
-              <label className="field-group">
-                <span className="field-label">Degree Tag</span>
-                <input
-                  className="field-input field-sm"
-                  placeholder="B.tech (CSE)"
-                  value={cv.header.degree_tag ?? ''}
-                  onChange={(e) => updateHeader({ degree_tag: e.target.value || null })}
-                />
-              </label>
-              <label className="field-group">
-                <span className="field-label">Phone</span>
-                <input
-                  className="field-input field-sm"
-                  value={cv.header.phone ?? ''}
-                  onChange={(e) => updateHeader({ phone: e.target.value || null })}
-                />
-              </label>
-              <label className="field-group">
-                <span className="field-label">Email</span>
-                <input
-                  className="field-input field-sm"
-                  value={cv.header.email ?? ''}
-                  onChange={(e) => updateHeader({ email: e.target.value || null })}
-                />
-              </label>
-              <label className="field-group grid-span-2">
-                <span className="field-label">Location (optional)</span>
-                <input
-                  className="field-input field-sm"
-                  value={cv.header.location ?? ''}
-                  onChange={(e) => updateHeader({ location: e.target.value || null })}
-                />
-              </label>
-            </div>
-
-            <div className="item-list">
-              {cv.header.links.map((link, idx) => (
-                <div key={idx} className="editor-card">
-                  <div className="editor-card-top">
-                    <span className="card-kicker">{link.label || `Link ${idx + 1}`}</span>
-                    <div className="mini-actions">
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        disabled={idx === 0}
-                        onClick={() => moveHeaderLink(idx, -1)}
-                        aria-label="Move link up"
-                      >
-                        <ArrowUp size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        disabled={idx === cv.header.links.length - 1}
-                        onClick={() => moveHeaderLink(idx, 1)}
-                        aria-label="Move link down"
-                      >
-                        <ArrowDown size={13} />
-                      </button>
-                      <button
-                        type="button"
-                        className="icon-btn icon-btn-danger"
-                        onClick={() => removeHeaderLink(idx)}
-                        aria-label="Delete link"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid-2">
-                    <input
-                      className="field-input field-sm"
-                      placeholder="Label (LinkedIn)"
-                      value={link.label}
-                      onChange={(e) => updateHeaderLink(idx, { label: e.target.value })}
-                    />
-                    <input
-                      className="field-input field-sm"
-                      placeholder="Display text"
-                      value={link.display}
-                      onChange={(e) => updateHeaderLink(idx, { display: e.target.value })}
-                    />
-                    <input
-                      className="field-input field-sm grid-span-2"
-                      placeholder="https://..."
-                      value={link.url}
-                      onChange={(e) => updateHeaderLink(idx, { url: e.target.value })}
-                    />
-                  </div>
-                </div>
-              ))}
-            </div>
+      {/* Header Row */}
+      <div
+        className="ol-row ol-header-row"
+        role="button"
+        tabIndex={0}
+        onClick={() => setActiveSectionId('header')}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') setActiveSectionId('header');
+        }}
+      >
+        <div className="ol-row-main">
+          <div className="ol-row-title">Header &amp; Contact</div>
+          <div className="ol-row-sub">
+            {cv.header.full_name} · {cv.header.links.length} links
           </div>
-        )}
-      </section>
+        </div>
+        <ChevronRight size={16} className="ol-chev" />
+      </div>
 
-      {/* UNIFIED SECTIONS (Every section under header supports 3-level tree, 1/2 col folding, page break) */}
-      {cv.sections.map((section, sIdx) => {
-        const isOpen = activeSectionId === section.id;
-        const isTwoCol =
-          section.layout.columns >= 2 || section.layout.display === 'two_column_list';
-        const visibleCount = section.nodes.filter((n) => n.included).length;
+      <div className="ol-group-head">
+        <span>Sections ({cv.sections.length})</span>
+        <button
+          type="button"
+          className={`ol-chip ${reorderMode ? 'is-on' : ''}`}
+          onClick={() => setReorderMode((v) => !v)}
+        >
+          <ArrowUpDown size={12} />
+          {reorderMode ? 'Done' : 'Reorder'}
+        </button>
+      </div>
 
-        return (
-          <section
-            key={section.id}
-            className={`accordion-card ${isOpen ? 'is-open' : ''} ${
-              section.included ? '' : 'is-off'
-            }`}
-          >
-            <div className="accordion-head">
+      <div className="ol-list">
+        {cv.sections.map((section, idx) => {
+          const stats = countAllNodes(section.nodes);
+          const meta: string[] = [`${stats.shown}/${stats.total} shown`];
+          if (section.layout.columns >= 2) meta.push('2 col');
+          if (section.layout.page_break_before) meta.push('page break');
+
+          return (
+            <div
+              key={section.id}
+              className={`ol-row ${section.included ? '' : 'is-hidden'}`}
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                if (!reorderMode) setActiveSectionId(section.id);
+              }}
+              onKeyDown={(e) => {
+                if (!reorderMode && (e.key === 'Enter' || e.key === ' ')) {
+                  setActiveSectionId(section.id);
+                }
+              }}
+            >
               <button
                 type="button"
-                className="accordion-toggle"
-                onClick={() => setActiveSectionId(isOpen ? '' : section.id)}
+                className="ol-vis-btn"
+                title={section.included ? 'Hide section' : 'Show section'}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateSection(section.id, { included: !section.included });
+                }}
               >
-                {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-                <input
-                  type="checkbox"
-                  checked={section.included}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={() => updateSection(section.id, { included: !section.included })}
-                  title="Show/hide section"
-                />
-                <span className="accordion-title">{section.heading}</span>
-                <span className="count-pill">
-                  {visibleCount}/{section.nodes.length}
-                </span>
+                {section.included ? <Eye size={14} /> : <EyeOff size={14} />}
               </button>
 
-              <div className="mini-actions">
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={sIdx === 0}
-                  onClick={() => moveSection(section.id, -1)}
-                  title="Move section up"
-                  aria-label="Move section up"
-                >
-                  <ArrowUp size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  disabled={sIdx === cv.sections.length - 1}
-                  onClick={() => moveSection(section.id, 1)}
-                  title="Move section down"
-                  aria-label="Move section down"
-                >
-                  <ArrowDown size={13} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn icon-btn-danger"
-                  onClick={() => removeSection(section.id)}
-                  title="Delete section"
-                  aria-label="Delete section"
-                >
-                  <Trash2 size={13} />
-                </button>
+              <div className="ol-row-main">
+                <div className="ol-row-title">{section.heading}</div>
+                <div className="ol-row-sub">{meta.join(' · ')}</div>
               </div>
+
+              {reorderMode ? (
+                <div className="ol-reorder-btns" onClick={(e) => e.stopPropagation()}>
+                  <button
+                    type="button"
+                    className="ol-ctrl"
+                    disabled={idx === 0}
+                    onClick={() => moveSection(section.id, -1)}
+                    aria-label="Move section up"
+                  >
+                    <ArrowUp size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    className="ol-ctrl"
+                    disabled={idx === cv.sections.length - 1}
+                    onClick={() => moveSection(section.id, 1)}
+                    aria-label="Move section down"
+                  >
+                    <ArrowDown size={13} />
+                  </button>
+                </div>
+              ) : (
+                <ChevronRight size={16} className="ol-chev" />
+              )}
             </div>
-
-            {isOpen && (
-              <div className="accordion-body">
-                <div className="grid-2">
-                  <label className="field-group">
-                    <span className="field-label">Heading</span>
-                    <input
-                      className="field-input field-sm"
-                      value={section.heading}
-                      onChange={(e) =>
-                        updateSection(section.id, { heading: e.target.value.toUpperCase() })
-                      }
-                    />
-                  </label>
-                  <label className="field-group">
-                    <span className="field-label">Type</span>
-                    <select
-                      className="field-input field-sm"
-                      value={section.kind}
-                      onChange={(e) =>
-                        updateSection(section.id, { kind: e.target.value as SectionKind })
-                      }
-                    >
-                      {SECTION_KIND_OPTIONS.map((opt) => (
-                        <option key={opt.kind} value={opt.kind}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                {/* Layout toggles: 1/2 col folding + paragraph + manual page break */}
-                <div className="section-layout-row">
-                  <button
-                    type="button"
-                    className={`btn btn-xs ${isTwoCol ? 'btn-primary' : 'btn-ghost'}`}
-                    onClick={() =>
-                      updateSectionLayout(section.id, {
-                        columns: isTwoCol ? 1 : 2,
-                        display: isTwoCol ? 'bullet_list' : 'two_column_list',
-                      })
-                    }
-                  >
-                    <Columns2 size={12} />
-                    {isTwoCol ? '2 Columns' : '1 Column'}
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-xs ${
-                      section.layout.page_break_before ? 'btn-primary' : 'btn-ghost'
-                    }`}
-                    onClick={() =>
-                      updateSectionLayout(section.id, {
-                        page_break_before: !section.layout.page_break_before,
-                      })
-                    }
-                  >
-                    <Scissors size={12} />
-                    Page Break
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-xs ${
-                      section.layout.display === 'paragraph' ? 'btn-primary' : 'btn-ghost'
-                    }`}
-                    onClick={() =>
-                      updateSectionLayout(section.id, {
-                        display:
-                          section.layout.display === 'paragraph' ? 'bullet_list' : 'paragraph',
-                        columns: 1,
-                      })
-                    }
-                  >
-                    {section.layout.display === 'paragraph' ? 'Paragraph' : 'List'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-xs"
-                    style={{ marginLeft: 'auto' }}
-                    onClick={() =>
-                      addNode(section.id, null, {
-                        kind:
-                          section.kind === 'projects'
-                            ? 'project'
-                            : section.kind === 'experience'
-                              ? 'role'
-                              : section.kind === 'education'
-                                ? 'education'
-                                : section.kind === 'skills'
-                                  ? 'group'
-                                  : section.kind === 'certifications'
-                                    ? 'cert'
-                                    : section.kind === 'languages'
-                                      ? 'language'
-                                      : 'entry',
-                        label: section.kind === 'about' ? null : 'New Entry',
-                        text: '',
-                      })
-                    }
-                  >
-                    <Plus size={12} />
-                    Entry
-                  </button>
-                </div>
-
-                {section.nodes.length === 0 ? (
-                  <p className="panel-hint">No entries yet. Tap <strong>+ Entry</strong> above.</p>
-                ) : (
-                  <div className="tree-list">
-                    {section.nodes.map((node, nIdx) => (
-                      <TreeNodeEditor
-                        key={node.id}
-                        sectionId={section.id}
-                        node={node}
-                        depth={0}
-                        index={nIdx}
-                        siblingCount={section.nodes.length}
-                      />
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-        );
-      })}
+          );
+        })}
+      </div>
 
       <button
         type="button"
@@ -755,7 +979,7 @@ export function DirectEditTab() {
         onClick={() => addSection('NEW SECTION', 'custom')}
       >
         <Plus size={14} />
-        Add New Section
+        Add Section
       </button>
     </div>
   );

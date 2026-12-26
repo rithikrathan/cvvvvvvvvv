@@ -336,7 +336,7 @@ export const useCvStore = create<CvStore>()(
         atsReport: computeLocalAtsReport(initialCvDocument),
         jobDescription: '',
         activeTab: 'edit',
-        activeSectionId: 'sec-projects',
+        activeSectionId: '',
         selectedPreviewSectionId: null,
         mobileView: 'preview',
         pageMode: 'single',

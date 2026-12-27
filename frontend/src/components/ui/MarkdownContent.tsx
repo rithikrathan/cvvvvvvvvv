@@ -29,9 +29,6 @@ type MarkdownBlock =
       aligns: Array<'left' | 'center' | 'right'>;
     };
 
-const INLINE_RE =
-  /(`+)([\s\S]*?)\1|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|(\*\*|__)([\s\S]*?)\5|~~([\s\S]*?)~~|\*([^*\n]+)\*|(^|[^\w])_([^_\n]+)_(?=[^\w]|$)|(https?:\/\/[^\s<>"']+)/g;
-
 function trimTrailingUrlPunctuation(raw: string): { url: string; trail: string } {
   let url = raw;
   while (/[.,;:!?]$/.test(url)) {
@@ -59,7 +56,11 @@ function renderInline(
   let lastIndex = 0;
   let key = 0;
   let match: RegExpExecArray | null;
-  INLINE_RE.lastIndex = 0;
+  // Fresh regex per invocation: renderInline recurses for nested spans, and a
+  // shared global regex would have its lastIndex clobbered by inner calls,
+  // restarting the outer scan forever (renderer freeze/OOM on bold/link text).
+  const tokenRe =
+    /(`+)([\s\S]*?)\1|\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)|(\*\*|__)([\s\S]*?)\5|~~([\s\S]*?)~~|\*([^*\n]+)\*|(^|[^\w])_([^_\n]+)_(?=[^\w]|$)|(https?:\/\/[^\s<>"']+)/g;
 
   const pushText = (value: string) => {
     if (!value) return;
@@ -70,7 +71,7 @@ function renderInline(
     );
   };
 
-  while ((match = INLINE_RE.exec(text)) !== null) {
+  while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
       pushText(text.slice(lastIndex, match.index));
     }
@@ -133,7 +134,7 @@ function renderInline(
       if (trail) pushText(trail);
     }
 
-    lastIndex = INLINE_RE.lastIndex;
+    lastIndex = tokenRe.lastIndex;
   }
 
   if (lastIndex < text.length) {

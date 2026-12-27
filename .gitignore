@@ -39,3 +39,14 @@ src-tauri/gen
 *.njsproj
 *.sln
 *.sw?
+
+# Build artefacts & local scratch (never commit)
+*.apk
+tmp/
+backend/bindings/
+.serena/
+
+# Signing material (never commit; keep keys outside the repo)
+*.keystore
+*.jks
+key.properties

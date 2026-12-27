@@ -1,0 +1,497 @@
+#!/usr/bin/env bash
+#
+# Build a self-contained debug APK for the CV Studio Tauri Android app.
+#
+# Everything is packed into the APK:
+#   - React frontend (frontend/dist, bundled as Tauri assets)
+#   - Rust backend (Axum + SQLite), embedded in-process and started on 127.0.0.1:3001
+#   - SQLite migrations (compiled into the binary via sqlx::migrate!)
+#
+# Usage:
+#   ./build                      # arm64-v8a debug APK (covers virtually all modern phones)
+#   ./build aarch64 x86_64       # pick specific ABIs (aarch64, armv7, i686, x86_64)
+#
+# Output:
+#   ./cv-studio-debug.apk
+
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "$ROOT"
+
+log() { printf '\n\033[1;36m[build]\033[0m %s\n' "$*"; }
+die() { printf '\n\033[1;31m[build] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+# ---------------------------------------------------------------------------
+# Targets (default: arm64-v8a)
+# ---------------------------------------------------------------------------
+TARGETS=("$@")
+if [[ ${#TARGETS[@]} -eq 0 ]]; then
+  TARGETS=(aarch64)
+fi
+
+for t in "${TARGETS[@]}"; do
+  case "$t" in
+    aarch64|armv7|i686|x86_64) ;;
+    *) die "Unknown target '$t'. Use one or more of: aarch64 armv7 i686 x86_64" ;;
+  esac
+done
+
+# ---------------------------------------------------------------------------
+# Java
+# ---------------------------------------------------------------------------
+if [[ -z "${JAVA_HOME:-}" || ! -x "$JAVA_HOME/bin/java" ]]; then
+  if command -v javac >/dev/null 2>&1; then
+    JAVA_HOME="$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")"
+    export JAVA_HOME
+  fi
+fi
+[[ -n "${JAVA_HOME:-}" && -x "$JAVA_HOME/bin/java" ]] || die "Java not found. Install JDK 17+ and/or set JAVA_HOME."
+log "Java: $("$JAVA_HOME/bin/java" -version 2>&1 | head -n 1)"
+
+# ---------------------------------------------------------------------------
+# Android SDK + NDK
+# ---------------------------------------------------------------------------
+sdk_ok() {
+  local sdk="$1"
+  [[ -d "$sdk" ]] || return 1
+  [[ -d "$sdk/ndk" ]] && compgen -G "$sdk/ndk/*" >/dev/null || return 1
+  compgen -G "$sdk/platforms/android-*" >/dev/null || return 1
+  compgen -G "$sdk/build-tools/*" >/dev/null || return 1
+}
+
+SDK=""
+for candidate in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "/mnt/sda4/android-sdk" "$HOME/Android/Sdk" "/opt/android-sdk" "$HOME/Library/Android/sdk"; do
+  if [[ -n "$candidate" ]] && sdk_ok "$candidate"; then
+    SDK="$candidate"
+    break
+  fi
+done
+[[ -n "$SDK" ]] || die "No complete Android SDK (with ndk/, platforms/ and build-tools/) found. Set ANDROID_HOME."
+export ANDROID_HOME="$SDK"
+export ANDROID_SDK_ROOT="$SDK"
+
+NDK=""
+if [[ -n "${NDK_HOME:-}" && -d "${NDK_HOME}/toolchains/llvm/prebuilt" ]]; then
+  NDK="$NDK_HOME"
+else
+  NDK="$(find "$SDK/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
+fi
+[[ -n "$NDK" && -d "$NDK/toolchains/llvm/prebuilt" ]] || die "Android NDK not found under $SDK/ndk. Set NDK_HOME."
+export NDK_HOME="$NDK"
+export ANDROID_NDK_HOME="$NDK"
+export ANDROID_NDK_ROOT="$NDK"
+
+TOOLCHAIN_DIR="$(find "$NDK/toolchains/llvm/prebuilt" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+NDK_BIN="$TOOLCHAIN_DIR/bin"
+[[ -x "$NDK_BIN/llvm-ar" ]] || die "NDK LLVM toolchain not found at $NDK_BIN"
+export PATH="$SDK/platform-tools:$SDK/cmdline-tools/latest/bin:$PATH"
+
+log "Android SDK: $SDK"
+log "Android NDK: $NDK"
+
+# ---------------------------------------------------------------------------
+# Rust toolchain + per-target NDK toolchain env
+# ---------------------------------------------------------------------------
+command -v cargo >/dev/null 2>&1 || die "cargo not found in PATH"
+command -v rustup >/dev/null 2>&1 || die "rustup not found in PATH"
+
+API_LEVEL=24 # Tauri default minSdk
+
+export_target_tools() {
+  local abi="$1" cc_prefix
+  case "$abi" in
+    aarch64) triple="aarch64-linux-android"; cc_prefix="aarch64-linux-android" ;;
+    armv7)   triple="armv7-linux-androideabi"; cc_prefix="armv7a-linux-androideabi" ;;
+    i686)    triple="i686-linux-android"; cc_prefix="i686-linux-android" ;;
+    x86_64)  triple="x86_64-linux-android"; cc_prefix="x86_64-linux-android" ;;
+  esac
+
+  if ! rustup target list --installed | grep -qx "$triple"; then
+    log "Installing Rust target $triple"
+    rustup target add "$triple"
+  fi
+
+  local cc="$NDK_BIN/${cc_prefix}${API_LEVEL}-clang"
+  local cxx="$NDK_BIN/${cc_prefix}${API_LEVEL}-clang++"
+  [[ -x "$cc" ]] || die "NDK C compiler not found: $cc"
+
+  local under="${triple//-/_}"
+  local upper="${triple^^}"
+  upper="${upper//-/_}"
+
+  export "CC_${under}=$cc"
+  export "CXX_${under}=$cxx"
+  export "AR_${under}=$NDK_BIN/llvm-ar"
+  export "RANLIB_${under}=$NDK_BIN/llvm-ranlib"
+  export "CARGO_TARGET_${upper}_LINKER=$cc"
+}
+
+for t in "${TARGETS[@]}"; do
+  export_target_tools "$t"
+done
+
+# ---------------------------------------------------------------------------
+# Frontend deps (includes @tauri-apps/cli)
+# ---------------------------------------------------------------------------
+command -v node >/dev/null 2>&1 || die "node not found in PATH"
+command -v npm >/dev/null 2>&1 || die "npm not found in PATH"
+
+log "Installing frontend dependencies"
+npm --prefix frontend install --no-audit --no-fund
+
+TAURI="$ROOT/frontend/node_modules/.bin/tauri"
+[[ -x "$TAURI" ]] || die "Tauri CLI not found at $TAURI"
+log "Tauri CLI: $("$TAURI" --version)"
+
+# ---------------------------------------------------------------------------
+# Build-time NVIDIA NIM API key
+#   Injected into the frontend bundle as VITE_NVIDIA_API_KEY. The value is
+#   never echoed, logged, or written to any tracked file in the repository.
+# ---------------------------------------------------------------------------
+if [[ -z "${NVIDIA_API_KEY:-}" ]] && command -v fish >/dev/null 2>&1; then
+  NVIDIA_API_KEY="$(fish -c 'printf %s "$NVIDIA_API_KEY"' 2>/dev/null || true)"
+fi
+if [[ -n "${NVIDIA_API_KEY:-}" ]]; then
+  export VITE_NVIDIA_API_KEY="$NVIDIA_API_KEY"
+  unset NVIDIA_API_KEY
+  log "NVIDIA NIM API key: autofill key detected (value hidden)"
+else
+  log "NVIDIA NIM API key: not set; building without a baked-in default key"
+fi
+
+# ---------------------------------------------------------------------------
+# Build-time Gemini API key ($GEMINI_API_KEY)
+#   Injected into the frontend bundle as VITE_GEMINI_API_KEY so the Gemini
+#   key field autofills on first launch. Never echoed or written to disk.
+# ---------------------------------------------------------------------------
+if [[ -z "${GEMINI_API_KEY:-}" ]] && command -v fish >/dev/null 2>&1; then
+  GEMINI_API_KEY="$(fish -c 'printf %s "$GEMINI_API_KEY"' 2>/dev/null || true)"
+fi
+if [[ -n "${GEMINI_API_KEY:-}" ]]; then
+  export VITE_GEMINI_API_KEY="$GEMINI_API_KEY"
+  unset GEMINI_API_KEY
+  log "Gemini API key: autofill key detected (value hidden)"
+else
+  log "Gemini API key: not set; building without a baked-in default key"
+fi
+
+# ---------------------------------------------------------------------------
+# Generate the Android Studio project on first run
+# ---------------------------------------------------------------------------
+if [[ ! -d "$ROOT/src-tauri/gen/android" ]]; then
+  log "Generating Android project (tauri android init)"
+  CI=true "$TAURI" android init --ci
+fi
+
+# ---------------------------------------------------------------------------
+# Patch generated Android project (idempotent)
+#   - local.properties: SDK / NDK paths for this machine
+#   - build.gradle.kts: use the newest installed compileSdk/targetSdk when the
+#     template asks for a platform that isn't installed
+#   - AndroidManifest.xml: ensure cleartext traffic flag is wired so the WebView
+#     can reach the in-process backend on http://127.0.0.1:3001
+# ---------------------------------------------------------------------------
+log "Configuring Android project"
+ANDROID_HOME="$SDK" NDK_HOME="$NDK" TAURI_BIN="$TAURI" python3 - "$ROOT/src-tauri/gen/android" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+android_dir = Path(sys.argv[1])
+sdk = os.environ["ANDROID_HOME"]
+ndk = os.environ["NDK_HOME"]
+tauri_bin = os.environ["TAURI_BIN"]
+
+# local.properties
+(android_dir / "local.properties").write_text(
+    f"sdk.dir={sdk}\nndk.dir={ndk}\n", encoding="utf-8"
+)
+
+# Available platform versions
+platforms = sorted(
+    {
+        int(m.group(1))
+        for p in (Path(sdk) / "platforms").glob("android-*")
+        if (m := re.fullmatch(r"android-(\d+)", p.name))
+    }
+)
+max_platform = max(platforms) if platforms else 36
+
+gradle_file = android_dir / "app" / "build.gradle.kts"
+gradle = gradle_file.read_text(encoding="utf-8")
+
+for key in ("compileSdk", "targetSdk"):
+    def clamp(match: re.Match) -> str:
+        requested = int(match.group(1))
+        chosen = max_platform if requested > max_platform else requested
+        return f"{key} = {chosen}"
+
+    gradle = re.sub(rf"{key}\s*=\s*(\d+)", clamp, gradle)
+
+# Ensure debug builds allow cleartext HTTP to the embedded loopback backend.
+if 'usesCleartextTraffic' in gradle:
+    debug_block = re.search(r'getByName\("debug"\)\s*\{', gradle)
+    if debug_block and 'manifestPlaceholders["usesCleartextTraffic"] = "true"' not in gradle[debug_block.end():debug_block.end() + 400]:
+        insert_at = debug_block.end()
+        gradle = (
+            gradle[:insert_at]
+            + '\n            manifestPlaceholders["usesCleartextTraffic"] = "true"'
+            + gradle[insert_at:]
+        )
+    gradle = gradle.replace(
+        'manifestPlaceholders["usesCleartextTraffic"] = "false"',
+        'manifestPlaceholders["usesCleartextTraffic"] = "true"',
+    )
+
+gradle_file.write_text(gradle, encoding="utf-8")
+
+manifest_file = android_dir / "app" / "src" / "main" / "AndroidManifest.xml"
+manifest = manifest_file.read_text(encoding="utf-8")
+if "android.permission.INTERNET" not in manifest:
+    manifest = manifest.replace(
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">",
+        "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n"
+        "    <uses-permission android:name=\"android.permission.INTERNET\" />",
+        1,
+    )
+if "usesCleartextTraffic" not in manifest:
+    manifest = re.sub(
+        r"<application\b",
+        '<application\n        android:usesCleartextTraffic="true"',
+        manifest,
+        count=1,
+    )
+manifest_file.write_text(manifest, encoding="utf-8")
+
+# Patch BuildTask.kt so Gradle invokes the local .bin/tauri shim directly
+# instead of `node tauri` (which resolves to a missing src-tauri/tauri module).
+for build_task in android_dir.glob("buildSrc/src/main/java/**/BuildTask.kt"):
+    content = build_task.read_text(encoding="utf-8")
+    content = re.sub(
+        r'val executable = """.*?"""',
+        lambda _: f'val executable = """{tauri_bin}"""',
+        content,
+    )
+    content = re.sub(
+        r'val args = listOf\([^)]*\);',
+        'val args = listOf("android", "android-studio-script");',
+        content,
+    )
+    build_task.write_text(content, encoding="utf-8")
+
+# Patch colors.xml, themes.xml, and values-night/themes.xml (idempotent):
+#   - Crimson Night window background (#0B0B0C via @color/cv_bg)
+#   - transparent status/nav bars, dark bar icons, shortEdges display cutout
+res_dir = android_dir / "app" / "src" / "main" / "res"
+colors_file = res_dir / "values" / "colors.xml"
+colors_file.parent.mkdir(parents=True, exist_ok=True)
+if colors_file.exists():
+    colors = colors_file.read_text(encoding="utf-8")
+    if '<color name="cv_bg">#0B0B0C</color>' not in colors:
+        if re.search(r'<color\s+name="cv_bg">.*?</color>', colors):
+            colors = re.sub(
+                r'<color\s+name="cv_bg">.*?</color>',
+                '<color name="cv_bg">#0B0B0C</color>',
+                colors,
+            )
+        else:
+            colors = colors.replace(
+                "</resources>",
+                '    <color name="cv_bg">#0B0B0C</color>\n</resources>',
+                1,
+            )
+        colors_file.write_text(colors, encoding="utf-8")
+else:
+    colors_file.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<resources>\n"
+        '    <color name="cv_bg">#0B0B0C</color>\n'
+        "</resources>\n",
+        encoding="utf-8",
+    )
+
+theme_xml = """<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Base application theme. -->
+    <style name="Theme.cv_studio" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/cv_bg</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="p">shortEdges</item>
+    </style>
+</resources>
+"""
+
+for theme_rel in ("values/themes.xml", "values-night/themes.xml"):
+    theme_file = res_dir / theme_rel
+    theme_file.parent.mkdir(parents=True, exist_ok=True)
+    current_theme = theme_file.read_text(encoding="utf-8") if theme_file.exists() else ""
+    if (
+        "@color/cv_bg" in current_theme
+        and "android:statusBarColor" in current_theme
+        and "android:navigationBarColor" in current_theme
+        and "android:windowLightStatusBar" in current_theme
+        and "android:windowLightNavigationBar" in current_theme
+        and "android:windowLayoutInDisplayCutoutMode" in current_theme
+        and "shortEdges" in current_theme
+    ):
+        continue
+    theme_file.write_text(theme_xml, encoding="utf-8")
+
+# Patch MainActivity.kt (idempotent):
+#   - Crimson Night window background (#0B0B0C), dark system bar icons
+#   - explicit WindowCompat.setDecorFitsSystemWindows(window, false) alongside enableEdgeToEdge()
+#   - transparent disabled nav-bar contrast enforcement on API 29+
+#   - system bars + cutout + IME insets padding on android.R.id.content
+#   - back handled by React via window.__cvHandleBack first
+for main_activity in android_dir.glob("app/src/main/java/**/MainActivity.kt"):
+    content = main_activity.read_text(encoding="utf-8")
+    if (
+        "#0B0B0C" in content
+        and "setDecorFitsSystemWindows(window, false)" in content
+        and "displayCutout()" in content
+        and "WindowInsetsCompat.Type.ime()" in content
+        and "isNavigationBarContrastEnforced = false" in content
+        and "window.__cvHandleBack" in content
+        and "OnBackPressedCallback" in content
+        and "isAppearanceLightStatusBars = false" in content
+        and "setBackgroundDrawable" in content
+        and "AndroidPrint" in content
+        and "PrintManager" in content
+    ):
+        continue
+    pkg_match = re.search(r"^package\s+([A-Za-z0-9_.]+)", content, re.MULTILINE)
+    pkg = pkg_match.group(1) if pkg_match else "com.rithikrathan.cvstudio"
+    main_activity.write_text(
+        f"""package {pkg}
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.os.Bundle
+import android.view.View
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.print.PrintAttributes
+import android.print.PrintManager
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+
+class MainActivity : TauriActivity() {{
+  override val handleBackNavigation: Boolean = false
+  private var webView: WebView? = null
+
+  override fun onWebViewCreate(webView: WebView) {{
+    this.webView = webView
+    webView.addJavascriptInterface(PrintBridge(webView), "AndroidPrint")
+    super.onWebViewCreate(webView)
+  }}
+
+  class PrintBridge(private val wv: WebView) {{
+    @JavascriptInterface
+    fun print(jobName: String = "CV Studio") {{
+      val safeName = if (jobName.isBlank()) "CV Studio" else jobName
+      wv.post {{
+        val context = wv.context
+        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+        val printAdapter = wv.createPrintDocumentAdapter(safeName)
+        val printAttributes = PrintAttributes.Builder()
+          .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+          .build()
+        printManager?.print(safeName, printAdapter, printAttributes)
+      }}
+    }}
+
+    @JavascriptInterface
+    fun isAvailable(): Boolean = true
+  }}
+
+  override fun onCreate(savedInstanceState: Bundle?) {{
+    enableEdgeToEdge()
+    super.onCreate(savedInstanceState)
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+
+    // Dark canvas behind the status bar / gesture nav while edge-to-edge.
+    window.setBackgroundDrawable(ColorDrawable(Color.parseColor("#0B0B0C")))
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {{
+      window.isNavigationBarContrastEnforced = false
+    }}
+
+    // Keep the WebView clear of system bars, cutouts, and the soft keyboard.
+    val content = findViewById<View>(android.R.id.content)
+    ViewCompat.setOnApplyWindowInsetsListener(content) {{ view, insets ->
+      val bars = insets.getInsets(
+        WindowInsetsCompat.Type.systemBars() or
+          WindowInsetsCompat.Type.displayCutout() or
+          WindowInsetsCompat.Type.ime()
+      )
+      view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+      insets
+    }}
+    ViewCompat.requestApplyInsets(content)
+
+    // Crimson Night: light system bar icons on the dark background.
+    WindowCompat.getInsetsController(window, content).apply {{
+      isAppearanceLightStatusBars = false
+      isAppearanceLightNavigationBars = false
+    }}
+
+    // Route back through the React back stack first; only finish when the UI
+    // reports that nothing was open.
+    onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {{
+      override fun handleOnBackPressed() {{
+        val wv = webView
+        if (wv == null) {{
+          this.isEnabled = false
+          onBackPressedDispatcher.onBackPressed()
+          this.isEnabled = true
+          return
+        }}
+        wv.evaluateJavascript("window.__cvHandleBack ? window.__cvHandleBack() : false") {{ result ->
+          if (result != "true" && result != "\\"true\\"") {{
+            this.isEnabled = false
+            onBackPressedDispatcher.onBackPressed()
+            this.isEnabled = true
+          }}
+        }}
+      }}
+    }})
+  }}
+}}
+""",
+        encoding="utf-8",
+    )
+PY
+
+# ---------------------------------------------------------------------------
+# Build frontend + Rust backend + Android debug APK
+# ---------------------------------------------------------------------------
+TARGET_ARGS=()
+for t in "${TARGETS[@]}"; do
+  TARGET_ARGS+=(--target "$t")
+done
+
+log "Building debug APK (targets: ${TARGETS[*]})"
+CI=true "$TAURI" android build --debug --apk --ci "${TARGET_ARGS[@]}"
+
+# ---------------------------------------------------------------------------
+# Collect APK
+# ---------------------------------------------------------------------------
+APK_DIR="$ROOT/src-tauri/gen/android/app/build/outputs/apk"
+APK="$(find "$APK_DIR" -type f -name '*.apk' -printf '%T@ %p\n' 2>/dev/null | sort -n | tail -n 1 | cut -d' ' -f2- || true)"
+[[ -n "$APK" && -f "$APK" ]] || die "Build finished but no APK was found under $APK_DIR"
+
+OUT="$ROOT/cv-studio-debug.apk"
+cp -f "$APK" "$OUT"
+
+log "Done: $OUT ($(du -h "$OUT" | cut -f1))"
+
+
+adb install ./cv-studio-debug.apk

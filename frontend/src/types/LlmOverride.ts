@@ -7,4 +7,4 @@ export type LlmOverride = {
 /**
  * "nvidia_nim" | "gemini" | "openai_compatible"
  */
-provider: string, api_key: string | null, base_url: string | null, model: string | null, };
+provider: string, api_key: string | null, base_url: string | null, model: string | null, max_tokens?: number | null, temperature?: number | null, reasoning_enabled?: boolean | null, };

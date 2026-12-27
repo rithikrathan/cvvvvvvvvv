@@ -1,56 +1,75 @@
-import {
-  Award,
-  Eye,
-  FileText,
-  GitBranch,
-  Settings,
-  SlidersHorizontal,
-  Sparkles,
-} from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { useReactToPrint } from 'react-to-print';
+import { FolderOpen, Settings, Sparkles } from 'lucide-react';
+import { type CSSProperties, useEffect, useState } from 'react';
 import { api } from './api/client';
-import { AiDrawer } from './components/preview/AiDrawer';
-import { AtsBar } from './components/preview/AtsBar';
-import { CvSheet } from './components/preview/CvSheet';
-import { BaseCvTab } from './components/workbench/BaseCvTab';
+import { CvMetaSheet } from './components/hub/CvMetaSheet';
+import { JdGridView } from './components/hub/JdGridView';
+import { PreviewPanel } from './components/preview/PreviewPanel';
+import { UndoToast } from './components/ui/UndoToast';
+import { AiChatTab } from './components/workbench/AiChatTab';
 import { DirectEditTab } from './components/workbench/DirectEditTab';
-import { GithubTab } from './components/workbench/GithubTab';
 import { SettingsTab } from './components/workbench/SettingsTab';
-import { VaultTab } from './components/workbench/VaultTab';
-import { useCvStore, type WorkbenchTab } from './store/useCvStore';
+import { SourcesTab } from './components/workbench/SourcesTab';
+import { DEFAULT_DENSITY, useCvStore, type WorkbenchTab } from './store/useCvStore';
+import { runBackStack } from './utils/backStack';
 
-const TABS: Array<{ id: WorkbenchTab; label: string; icon: typeof SlidersHorizontal }> = [
-  { id: 'edit', label: 'Edit CV', icon: SlidersHorizontal },
-  { id: 'vault', label: 'Vault', icon: Award },
-  { id: 'github', label: 'GitHub', icon: GitBranch },
-  { id: 'base', label: 'Base CV', icon: FileText },
-  { id: 'settings', label: 'Settings', icon: Settings },
-];
+/**
+ * Unified back-stack order for Android back, browser Back and Escape:
+ *   1. @ mention popover / open sheets / menus / Preview sheet (back stack)
+ *   2. Deselect preview selection bubble
+ *   3. Collapse Preview sheet fallback (always preserves current tab/CV)
+ *   4. Drill out of Header / section editor to CV Outline
+ *   5. Return from Sources / AI / Settings to Edit
+ *   6. Return from Workspace to the JD / CV Icon Grid
+ *   7. Report false at root Hub so Android can finish / dispatch default.
+ */
+function handleAppBack(): boolean {
+  if (runBackStack()) return true;
+  const state = useCvStore.getState();
+  if (state.appView === 'hub') return false;
+  if (state.previewSheetOpen) {
+    state.setPreviewSheetOpen(false);
+    return true;
+  }
+  if (state.selectedPreviewSectionId) {
+    state.setSelectedPreviewSectionId(null);
+    return true;
+  }
+  if (state.activeTab === 'edit' && state.activeSectionId) {
+    state.setActiveSectionId('');
+    return true;
+  }
+  if (state.activeTab !== 'edit') {
+    state.setActiveTab('edit');
+    return true;
+  }
+  state.goToHub();
+  return true;
+}
 
 export default function App() {
-  const cv = useCvStore((s) => s.cv);
+  const appView = useCvStore((s) => s.appView);
+  const activeCvEntryId = useCvStore((s) => s.activeCvEntryId);
+  const cvEntries = useCvStore((s) => s.cvEntries);
   const activeTab = useCvStore((s) => s.activeTab);
   const setActiveTab = useCvStore((s) => s.setActiveTab);
-  const mobileView = useCvStore((s) => s.mobileView);
-  const setMobileView = useCvStore((s) => s.setMobileView);
-  const previewZoom = useCvStore((s) => s.previewZoom);
-  const sheetHeight = useCvStore((s) => s.sheetHeight);
+  const setPreviewSheetOpen = useCvStore((s) => s.setPreviewSheetOpen);
+  const cv = useCvStore((s) => s.cv);
+  const atsReport = useCvStore((s) => s.atsReport);
   const settings = useCvStore((s) => s.settings);
   const backendHealth = useCvStore((s) => s.backendHealth);
   const jobDescription = useCvStore((s) => s.jobDescription);
   const setAtsReport = useCvStore((s) => s.setAtsReport);
   const setBackendHealth = useCvStore((s) => s.setBackendHealth);
-  const openAiDrawer = useCvStore((s) => s.openAiDrawer);
+  const setGithubRepos = useCvStore((s) => s.setGithubRepos);
+  const setContributions = useCvStore((s) => s.setContributions);
+  const setCvEntries = useCvStore((s) => s.setCvEntries);
 
-  const sheetRef = useRef<HTMLElement>(null);
-  const scrollWrapRef = useRef<HTMLDivElement>(null);
-  const [fitScale, setFitScale] = useState(1);
+  const [metaSheetOpen, setMetaSheetOpen] = useState(false);
 
-  const handlePrint = useReactToPrint({
-    contentRef: sheetRef,
-    documentTitle: `${cv.header.full_name.replace(/\s+/g, '_')}_Resume`,
-  });
+  const activeEntry =
+    activeCvEntryId && activeCvEntryId !== 'base'
+      ? cvEntries.find((e) => e.id === activeCvEntryId) ?? null
+      : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -69,8 +88,36 @@ export default function App() {
     };
   }, [settings.backendUrl, setBackendHealth]);
 
+  // Keep cached GitHub repos, Vault entries, and flat CV entries synced when online.
   useEffect(() => {
     if (!backendHealth) return;
+    let cancelled = false;
+    api
+      .listGithubRepos(settings.backendUrl)
+      .then((repos) => {
+        if (!cancelled) setGithubRepos(repos);
+      })
+      .catch(() => {});
+    api
+      .listContributions(undefined, settings.backendUrl)
+      .then((items) => {
+        if (!cancelled && items.length > 0) setContributions(items);
+      })
+      .catch(() => {});
+    api
+      .listCvs(settings.backendUrl)
+      .then((entries) => {
+        if (!cancelled && entries.length > 0) setCvEntries(entries);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [backendHealth, settings.backendUrl, setGithubRepos, setContributions, setCvEntries]);
+
+  // Debounced ATS scoring against backend when online.
+  useEffect(() => {
+    if (!backendHealth || appView !== 'workspace') return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       api
@@ -78,150 +125,164 @@ export default function App() {
         .then((report) => {
           if (!cancelled) setAtsReport(report);
         })
-        .catch(() => {
-          // Local scorer stays active if offline
-        });
+        .catch(() => {});
     }, 350);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [cv, jobDescription, backendHealth, settings.backendUrl, setAtsReport]);
+  }, [cv, jobDescription, backendHealth, settings.backendUrl, appView, setAtsReport]);
 
+  // Debounced SQLite save for active CV entry changes.
   useEffect(() => {
-    const el = scrollWrapRef.current;
-    if (!el) return;
-    const updateScale = () => {
-      const available = el.clientWidth - 24;
-      if (available <= 0) return;
-      setFitScale(Math.min(1, Math.max(0.32, available / 794)));
+    if (!backendHealth || !activeEntry) return;
+    const timer = window.setTimeout(() => {
+      api
+        .updateCv(
+          activeEntry.id,
+          {
+            document: cv,
+            job_description: jobDescription,
+            ats_report: atsReport,
+          },
+          settings.backendUrl
+        )
+        .catch(() => {});
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [cv, jobDescription, atsReport, backendHealth, activeEntry?.id, settings.backendUrl]);
+
+  // Unified back handler + Undo/Redo keyboard shortcuts.
+  useEffect(() => {
+    const w = window as Window & { __cvHandleBack?: () => boolean };
+    w.__cvHandleBack = handleAppBack;
+    const onKeyDown = (e: KeyboardEvent | globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        if (handleAppBack()) e.preventDefault();
+        return;
+      }
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod || e.key.toLowerCase() !== 'z') return;
+      const target = e.target as HTMLElement | null;
+      const isTextField =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+      if (isTextField) return;
+      const state = useCvStore.getState();
+      if (state.appView !== 'workspace') return;
+      e.preventDefault();
+      if (e.shiftKey) state.redo();
+      else state.undo();
     };
-    updateScale();
-    const ro = new ResizeObserver(updateScale);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [mobileView]);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (w.__cvHandleBack === handleAppBack) delete w.__cvHandleBack;
+    };
+  }, []);
 
-  const effectiveScale = previewZoom === 'actual' ? 1 : fitScale;
-
-  const openMobileTab = (tab: WorkbenchTab) => {
-    setActiveTab(tab);
-    setMobileView('edit');
+  const toggleTab = (tab: WorkbenchTab) => {
+    setActiveTab(activeTab === tab ? 'edit' : tab);
+    setPreviewSheetOpen(false);
   };
 
+  if (appView === 'hub') {
+    return (
+      <>
+        <JdGridView />
+        <UndoToast />
+      </>
+    );
+  }
+
+  const workspaceTitle = activeEntry ? activeEntry.title : 'Base CV';
+  const density = settings.cvDensity ?? DEFAULT_DENSITY;
+  const appShellStyle = {
+    '--cv-margin-mm': String(density.marginMm),
+    '--cv-font-scale': String(density.fontScale),
+    '--cv-line-height': String(density.lineHeight),
+    '--cv-section-gap': `${density.sectionGapPx}px`,
+  } as CSSProperties;
+
   return (
-    <div className={`app-shell mobile-${mobileView}`}>
+    <div className="app-shell" style={appShellStyle}>
       <aside className="workbench no-print" aria-label="Resume workbench">
-        <div className="workbench-header">
+        <header className="workbench-header">
           <div className="brand-row">
-            <div>
-              <div className="brand-title">cvvvvvvvvv</div>
-              <div className="brand-sub">Hybrid Tree CV · Preview-First AI</div>
-            </div>
-            <div className="row-actions">
+            <div className="header-left">
               <button
                 type="button"
-                className="btn btn-ai btn-xs"
-                onClick={() => openAiDrawer('body', null)}
-                title="Open AI Editor"
+                className={`header-icon-btn ${activeTab === 'ai' ? 'is-active' : ''}`}
+                aria-label="AI Assistant"
+                title="AI Assistant"
+                aria-pressed={activeTab === 'ai'}
+                onClick={() => toggleTab('ai')}
               >
-                <Sparkles size={13} />
-                AI
+                <Sparkles size={20} aria-hidden="true" />
+              </button>
+            </div>
+
+            {activeEntry ? (
+              <button
+                type="button"
+                className="brand-title"
+                onClick={() => setMetaSheetOpen(true)}
+                title="Edit CV details, JD & contact"
+              >
+                {workspaceTitle}
+              </button>
+            ) : (
+              <div className="brand-title" title={workspaceTitle}>
+                {workspaceTitle}
+              </div>
+            )}
+
+            <div className="header-right">
+              <button
+                type="button"
+                className={`header-icon-btn ${activeTab === 'sources' ? 'is-active' : ''}`}
+                aria-label="Sources"
+                title="Sources"
+                aria-pressed={activeTab === 'sources'}
+                onClick={() => toggleTab('sources')}
+              >
+                <FolderOpen size={20} aria-hidden="true" />
               </button>
               <button
                 type="button"
-                className={`header-settings-btn ${activeTab === 'settings' ? 'is-active' : ''}`}
-                onClick={() => setActiveTab('settings')}
+                className={`header-icon-btn ${activeTab === 'settings' ? 'is-active' : ''}`}
                 aria-label="Settings"
+                title="Settings"
+                aria-pressed={activeTab === 'settings'}
+                onClick={() => toggleTab('settings')}
               >
-                <Settings size={15} />
+                <Settings size={20} aria-hidden="true" />
               </button>
             </div>
           </div>
-        </div>
+        </header>
 
-        <nav className="tab-nav" role="tablist" aria-label="Workbench sections">
-          {TABS.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === id}
-              className={`tab-btn ${activeTab === id ? 'is-active' : ''}`}
-              onClick={() => setActiveTab(id)}
-            >
-              <Icon size={14} />
-              <span>{label}</span>
-            </button>
-          ))}
-        </nav>
-
-        <div className="workbench-body">
+        <div id="workbench-panel" className="workbench-body">
           {activeTab === 'edit' && <DirectEditTab />}
-          {activeTab === 'vault' && <VaultTab />}
-          {activeTab === 'github' && <GithubTab />}
-          {activeTab === 'base' && <BaseCvTab />}
+          {activeTab === 'sources' && <SourcesTab />}
+          {activeTab === 'ai' && <AiChatTab />}
           {activeTab === 'settings' && <SettingsTab />}
         </div>
       </aside>
 
-      <main className="preview-stage">
-        <AtsBar onPrint={() => handlePrint()} />
-        <div
-          ref={scrollWrapRef}
-          className={`sheet-scroll ${previewZoom === 'actual' ? 'is-zoomed' : ''}`}
-        >
-          <div
-            className="sheet-scale-box"
-            style={{
-              width: `${Math.round(794 * effectiveScale)}px`,
-              height: sheetHeight ? `${Math.round(sheetHeight * effectiveScale)}px` : 'auto',
-            }}
-          >
-            <div className="sheet-scale-inner" style={{ transform: `scale(${effectiveScale})` }}>
-              <CvSheet ref={sheetRef} cv={cv} />
-            </div>
-          </div>
-        </div>
-      </main>
+      <PreviewPanel />
 
-      <AiDrawer />
+      {metaSheetOpen && activeEntry && (
+        <CvMetaSheet
+          mode="edit"
+          entry={activeEntry}
+          onClose={() => setMetaSheetOpen(false)}
+        />
+      )}
 
-      {/* Thumb-friendly Bottom Navigation Bar on Phones & Tablets */}
-      <nav className="mobile-bottom-nav no-print" aria-label="Mobile navigation">
-        <button
-          type="button"
-          className={`m-nav-btn ${mobileView === 'edit' && activeTab === 'edit' ? 'is-active' : ''}`}
-          onClick={() => openMobileTab('edit')}
-        >
-          <SlidersHorizontal size={18} />
-          <span>Edit</span>
-        </button>
-        <button
-          type="button"
-          className={`m-nav-btn ${mobileView === 'edit' && activeTab === 'vault' ? 'is-active' : ''}`}
-          onClick={() => openMobileTab('vault')}
-        >
-          <Award size={18} />
-          <span>Vault</span>
-        </button>
-        <button
-          type="button"
-          className={`m-nav-btn ${mobileView === 'preview' ? 'is-active' : ''}`}
-          onClick={() => setMobileView('preview')}
-        >
-          <Eye size={18} />
-          <span>Preview</span>
-        </button>
-        <button
-          type="button"
-          className={`m-nav-btn ${mobileView === 'edit' && activeTab === 'settings' ? 'is-active' : ''}`}
-          onClick={() => openMobileTab('settings')}
-        >
-          <Settings size={18} />
-          <span>Settings</span>
-        </button>
-      </nav>
+      <UndoToast />
     </div>
   );
 }

@@ -341,6 +341,7 @@ PROJECT__SyncTool__Backend__Daemon with `mDNS` and TLS__sshfs, tokio
             meta: Default::default(),
             source: crate::models::DataSource::Base,
             included: true,
+            page_break_before: false,
             children: vec![],
         });
 
@@ -387,6 +388,7 @@ PROJECT__DroneOS__Robotics__Flight firmware__Rust
             meta: Default::default(),
             source: crate::models::DataSource::Contribution,
             included: true,
+            page_break_before: false,
             children: vec![],
         });
 

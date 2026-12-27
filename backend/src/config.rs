@@ -62,7 +62,7 @@ impl AppConfig {
                 base_url: env::var("NVIDIA_NIM_BASE_URL")
                     .unwrap_or_else(|_| "https://integrate.api.nvidia.com/v1".to_string()),
                 model: env::var("NVIDIA_NIM_MODEL")
-                    .unwrap_or_else(|_| "meta/llama-3.3-70b-instruct".to_string()),
+                    .unwrap_or_else(|_| "nvidia/nemotron-3.5-lightning-30b-a3b".to_string()),
             },
             LlmProvider::OpenAiCompatible => LlmConfig {
                 provider,

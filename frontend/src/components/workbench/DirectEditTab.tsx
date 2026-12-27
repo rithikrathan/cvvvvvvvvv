@@ -1,51 +1,63 @@
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
-  ArrowUpDown,
-  Bold,
+  ChevronDown,
+  ChevronLeft,
   ChevronRight,
-  Code,
-  Columns2,
+  Copy,
   Download,
   Eye,
   EyeOff,
+  GripVertical,
   IndentDecrease,
   IndentIncrease,
-  Italic,
-  Link2,
+  Lock,
+  MoreHorizontal,
   Plus,
+  RotateCcw,
   Save,
   Scissors,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import { type ChangeEvent, useRef, useState } from 'react';
+import {
+  type ButtonHTMLAttributes,
+  type ChangeEvent,
+  type CSSProperties,
+  type FormEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { api } from '../../api/client';
 import { ensureV2CvDocument } from '../../data/mockCv';
-import { countWords, MAX_NODE_DEPTH, useCvStore } from '../../store/useCvStore';
+import {
+  countSectionWords,
+  countWords,
+  MAX_NODE_DEPTH,
+  useCvStore,
+} from '../../store/useCvStore';
 import type { CvNode } from '../../types/CvNode';
 import type { CvSection } from '../../types/CvSection';
-import type { SectionKind } from '../../types/SectionKind';
+import { useBackHandler } from '../../utils/backStack';
+import { SECTION_TEMPLATES } from '../../utils/cvTemplates';
 import { stripMarkdown } from '../../utils/inlineMarkdown';
+import { ExpandableTextarea } from '../ui/ExpandableTextarea';
 
-const SECTION_KIND_OPTIONS: Array<{ kind: SectionKind; label: string }> = [
-  { kind: 'about', label: 'About' },
-  { kind: 'certifications', label: 'Certifications' },
-  { kind: 'skills', label: 'Skills' },
-  { kind: 'projects', label: 'Projects' },
-  { kind: 'education', label: 'Education' },
-  { kind: 'experience', label: 'Experience' },
-  { kind: 'languages', label: 'Languages' },
-  { kind: 'contributions', label: 'Contributions' },
-  { kind: 'custom', label: 'Custom' },
-];
-
-function findNodeById(nodes: CvNode[], id: string): { node: CvNode; depth: number } | null {
-  const walk = (arr: CvNode[], depth: number): { node: CvNode; depth: number } | null => {
-    for (const n of arr) {
-      if (n.id === id) return { node: n, depth };
+function findNodeById(
+  nodes: CvNode[],
+  id: string
+): { node: CvNode; depth: number; index: number } | null {
+  const walk = (
+    arr: CvNode[],
+    depth: number
+  ): { node: CvNode; depth: number; index: number } | null => {
+    for (let i = 0; i < arr.length; i += 1) {
+      const n = arr[i];
+      if (n.id === id) return { node: n, depth, index: i };
       const found = walk(n.children, depth + 1);
       if (found) return found;
     }
@@ -77,29 +89,119 @@ function nodePreviewText(node: CvNode): string {
   return parts.join(' · ') || 'Empty entry';
 }
 
+const DRAG_ROW_HEIGHT = 54;
+
+interface DragSession {
+  id: string;
+  fromIndex: number;
+  startY: number;
+  dy: number;
+}
+
+function useDragReorder(
+  itemCount: number,
+  onCommit: (fromIndex: number, toIndex: number) => void
+) {
+  const [drag, setDrag] = useState<DragSession | null>(null);
+  const dragRef = useRef<DragSession | null>(null);
+
+  const clearDrag = useCallback(() => {
+    dragRef.current = null;
+    setDrag(null);
+  }, []);
+
+  const getHandleProps = (id: string, index: number): ButtonHTMLAttributes<HTMLButtonElement> => ({
+    onPointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      e.stopPropagation();
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      const next: DragSession = { id, fromIndex: index, startY: e.clientY, dy: 0 };
+      dragRef.current = next;
+      setDrag(next);
+    },
+    onPointerMove: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      const active = dragRef.current;
+      if (!active || active.id !== id) return;
+      const next: DragSession = { ...active, dy: e.clientY - active.startY };
+      dragRef.current = next;
+      setDrag(next);
+    },
+    onPointerUp: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      const active = dragRef.current;
+      clearDrag();
+      if (!active || active.id !== id) return;
+      const deltaRows = Math.round(active.dy / DRAG_ROW_HEIGHT);
+      const toIndex = Math.max(0, Math.min(itemCount - 1, active.fromIndex + deltaRows));
+      if (toIndex !== active.fromIndex) {
+        onCommit(active.fromIndex, toIndex);
+      }
+    },
+    onPointerCancel: (e: ReactPointerEvent<HTMLButtonElement>) => {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      clearDrag();
+    },
+  });
+
+  const getRowDragProps = (id: string): { className: string; style?: CSSProperties } => {
+    if (!drag || drag.id !== id) return { className: '' };
+    return {
+      className: 'is-dragging-row',
+      style: {
+        transform: `translate3d(0, ${drag.dy}px, 0)`,
+        transition: 'none',
+      },
+    };
+  };
+
+  return { getHandleProps, getRowDragProps, clearDrag };
+}
+
 interface OutlineRowProps {
   section: CvSection;
   node: CvNode;
   depth: number;
-  index: number;
-  siblingCount: number;
-  reorderMode: boolean;
   onSelect: (nodeId: string) => void;
+  dragHandleProps?: ButtonHTMLAttributes<HTMLButtonElement>;
+  dragRowClass?: string;
+  dragRowStyle?: CSSProperties;
 }
 
 function OutlineRow({
   section,
   node,
   depth,
-  index,
-  siblingCount,
-  reorderMode,
   onSelect,
+  dragHandleProps,
+  dragRowClass,
+  dragRowStyle,
 }: OutlineRowProps) {
   const updateNode = useCvStore((s) => s.updateNode);
   const moveNode = useCvStore((s) => s.moveNode);
-  const indentNode = useCvStore((s) => s.indentNode);
-  const outdentNode = useCvStore((s) => s.outdentNode);
+
+  const {
+    getHandleProps: getChildHandleProps,
+    getRowDragProps: getChildRowDragProps,
+    clearDrag: clearChildDrag,
+  } = useDragReorder(node.children.length, (fromIdx, toIdx) => {
+    const moving = node.children[fromIdx];
+    if (!moving) return;
+    const dir: -1 | 1 = toIdx > fromIdx ? 1 : -1;
+    const steps = Math.abs(toIdx - fromIdx);
+    for (let i = 0; i < steps; i += 1) {
+      moveNode(section.id, moving.id, dir);
+    }
+  });
+
+  useEffect(() => {
+    clearChildDrag();
+  }, [node.children.length, clearChildDrag]);
 
   const title = node.label?.trim() || stripMarkdown(node.text).slice(0, 42) || 'Untitled';
   const showSub = Boolean(node.label?.trim());
@@ -108,14 +210,13 @@ function OutlineRow({
   return (
     <div className="ol-node-group">
       <div
-        className={`ol-row ol-depth-${depth} ${node.included ? '' : 'is-hidden'}`}
-        onClick={() => {
-          if (!reorderMode) onSelect(node.id);
-        }}
+        className={`ol-row ol-depth-${depth} ${node.included ? '' : 'is-hidden'} ${dragRowClass ?? ''}`}
+        style={dragRowStyle}
+        onClick={() => onSelect(node.id)}
         role="button"
         tabIndex={0}
         onKeyDown={(e) => {
-          if (!reorderMode && (e.key === 'Enter' || e.key === ' ')) {
+          if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             onSelect(node.id);
           }
@@ -123,7 +224,7 @@ function OutlineRow({
       >
         <button
           type="button"
-          className="ol-vis-btn"
+          className="icon-btn ol-vis-btn"
           title={node.included ? 'Hide from CV' : 'Show in CV'}
           aria-label={node.included ? 'Hide from CV' : 'Show in CV'}
           onClick={(e) => {
@@ -131,7 +232,7 @@ function OutlineRow({
             updateNode(section.id, node.id, { included: !node.included });
           }}
         >
-          {node.included ? <Eye size={14} /> : <EyeOff size={14} />}
+          {node.included ? <Eye size={19} /> : <EyeOff size={19} />}
         </button>
 
         <div className="ol-row-main">
@@ -139,131 +240,105 @@ function OutlineRow({
           {sub && <div className="ol-row-sub">{sub}</div>}
         </div>
 
-        {reorderMode ? (
-          <div className="ol-reorder-btns" onClick={(e) => e.stopPropagation()}>
+        <div className="ol-row-end">
+          {node.children.length > 0 && (
+            <span className="count-pill">{node.children.length}</span>
+          )}
+          <ChevronRight size={20} className="ol-chev" />
+          {dragHandleProps && (
             <button
               type="button"
-              className="ol-ctrl"
-              disabled={index === 0}
-              onClick={() => moveNode(section.id, node.id, -1)}
-              aria-label="Move up"
+              className="drag-handle"
+              aria-label="Drag to reorder"
+              onClick={(e) => e.stopPropagation()}
+              {...dragHandleProps}
             >
-              <ArrowUp size={13} />
+              <GripVertical size={18} />
             </button>
-            <button
-              type="button"
-              className="ol-ctrl"
-              disabled={index === siblingCount - 1}
-              onClick={() => moveNode(section.id, node.id, 1)}
-              aria-label="Move down"
-            >
-              <ArrowDown size={13} />
-            </button>
-            <button
-              type="button"
-              className="ol-ctrl"
-              disabled={depth === 0}
-              onClick={() => outdentNode(section.id, node.id)}
-              aria-label="Outdent"
-              title="Outdent"
-            >
-              <IndentDecrease size={13} />
-            </button>
-            <button
-              type="button"
-              className="ol-ctrl"
-              disabled={index === 0 || depth + 1 >= MAX_NODE_DEPTH}
-              onClick={() => indentNode(section.id, node.id)}
-              aria-label="Indent"
-              title="Indent"
-            >
-              <IndentIncrease size={13} />
-            </button>
-          </div>
-        ) : (
-          <div className="ol-row-end">
-            {node.children.length > 0 && (
-              <span className="ol-child-count">{node.children.length}</span>
-            )}
-            <ChevronRight size={15} className="ol-chev" />
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {node.children.length > 0 && (
         <div className="ol-children">
-          {node.children.map((child, ci) => (
-            <OutlineRow
-              key={child.id}
-              section={section}
-              node={child}
-              depth={depth + 1}
-              index={ci}
-              siblingCount={node.children.length}
-              reorderMode={reorderMode}
-              onSelect={onSelect}
-            />
-          ))}
+          {node.children.map((child, ci) => {
+            const childRowDrag = getChildRowDragProps(child.id);
+            return (
+              <OutlineRow
+                key={child.id}
+                section={section}
+                node={child}
+                depth={depth + 1}
+                onSelect={onSelect}
+                dragHandleProps={getChildHandleProps(child.id, ci)}
+                dragRowClass={childRowDrag.className}
+                dragRowStyle={childRowDrag.style}
+              />
+            );
+          })}
         </div>
       )}
     </div>
   );
 }
 
-/** Focused single-node editor modal/pane so editing never crowds the outline list. */
 function NodeEditorSheet({
   sectionId,
   node,
   depth,
+  index,
   onClose,
 }: {
   sectionId: string;
   node: CvNode;
   depth: number;
+  index: number;
   onClose: () => void;
 }) {
+  const sections = useCvStore((s) => s.cv.sections);
   const updateNode = useCvStore((s) => s.updateNode);
   const updateNodeMeta = useCvStore((s) => s.updateNodeMeta);
   const removeNode = useCvStore((s) => s.removeNode);
   const addNode = useCvStore((s) => s.addNode);
+  const duplicateNode = useCvStore((s) => s.duplicateNode);
+  const moveNodeToSection = useCvStore((s) => s.moveNodeToSection);
+  const setNodePageBreak = useCvStore((s) => s.setNodePageBreak);
+  const indentNode = useCvStore((s) => s.indentNode);
+  const outdentNode = useCvStore((s) => s.outdentNode);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
-  const [showMeta, setShowMeta] = useState(
-    Boolean(
-      node.meta.tag ||
-        node.meta.location ||
-        node.meta.start_date ||
-        node.meta.end_date ||
-        node.meta.url ||
-        node.meta.proficiency ||
-        node.meta.note ||
-        node.meta.tech_stack.length
-    )
-  );
-
-  const wrapMd = (prefix: string, suffix: string) => {
-    const next = node.text ? `${node.text} ${prefix}text${suffix}` : `${prefix}text${suffix}`;
-    updateNode(sectionId, node.id, { text: next });
-  };
+  useBackHandler(true, () => {
+    onClose();
+    return true;
+  });
 
   const words = countWords(node.text);
   const isBulletOver = (node.kind === 'bullet' || node.kind === 'detail') && words > 22;
+  const otherSections = sections.filter((s) => s.id !== sectionId);
+  const hasBreak = Boolean(node.page_break_before);
 
   return (
-    <div className="ol-sheet-backdrop" onClick={onClose}>
-      <div className="ol-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="ol-sheet-head">
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div
+        className="sheet-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Edit entry"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="sheet-panel-head">
           <div className="row-actions">
-            <span className="tree-level-badge">Level {depth + 1}</span>
-            <span className={`source-badge source-${node.source}`}>{node.source}</span>
+            <span className="count-pill">Level {depth + 1}</span>
+            <span className={`tag source-tag source-${node.source}`}>{node.source}</span>
           </div>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-            <X size={16} />
+            <X size={20} />
           </button>
         </div>
 
-        <div className="ol-sheet-body">
+        <div className="sheet-panel-body">
           <label className="field-group">
-            <span className="field-label">Title / Label (bold lead-in, optional)</span>
+            <span className="field-label">Title / Label (optional)</span>
             <input
               className="field-input"
               placeholder="e.g. RoguePM, NPTEL, Embedded Intern"
@@ -273,53 +348,128 @@ function NodeEditorSheet({
           </label>
 
           <div className="field-group">
-            <div className="md-toolbar">
-              <span className="field-label">Text (inline Markdown)</span>
-              <div className="md-btns">
-                <button type="button" className="md-btn" title="Bold" onClick={() => wrapMd('**', '**')}>
-                  <Bold size={12} />
-                </button>
-                <button type="button" className="md-btn" title="Italic" onClick={() => wrapMd('*', '*')}>
-                  <Italic size={12} />
-                </button>
-                <button type="button" className="md-btn" title="Code" onClick={() => wrapMd('`', '`')}>
-                  <Code size={12} />
-                </button>
-                <button
-                  type="button"
-                  className="md-btn"
-                  title="Link"
-                  onClick={() => wrapMd('[', '](https://example.com)')}
-                >
-                  <Link2 size={12} />
-                </button>
-                <span className={`word-tag ${isBulletOver ? 'is-over' : ''}`}>{words}w</span>
-              </div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+              }}
+            >
+              <span className="field-label">Text</span>
+              <span className={`word-tag ${isBulletOver ? 'is-over' : ''}`}>{words}w</span>
             </div>
-            <textarea
+            <ExpandableTextarea
               className={`field-textarea ${isBulletOver ? 'field-warn' : ''}`}
               rows={4}
-              placeholder="Write clearly using **bold**, *italic*, `code`, or [label](url)..."
+              title={node.label || 'Edit Entry Text'}
+              ariaLabel="Entry text"
+              enableMarkdown
+              placeholder="Write clearly using **bold**, *italic*, `code`, or [label](url)…"
               value={node.text}
-              onChange={(e) => updateNode(sectionId, node.id, { text: e.target.value })}
+              onChange={(next) => updateNode(sectionId, node.id, { text: next })}
             />
           </div>
 
+          <div className="node-tool-row">
+            <button
+              type="button"
+              className="node-tool-btn"
+              disabled={depth === 0}
+              onClick={() => outdentNode(sectionId, node.id)}
+              title="Outdent"
+              aria-label="Outdent"
+            >
+              <IndentDecrease size={16} />
+              Outdent
+            </button>
+            <button
+              type="button"
+              className="node-tool-btn"
+              disabled={index === 0 || depth + 1 >= MAX_NODE_DEPTH}
+              onClick={() => indentNode(sectionId, node.id)}
+              title="Indent"
+              aria-label="Indent"
+            >
+              <IndentIncrease size={16} />
+              Indent
+            </button>
+            <button
+              type="button"
+              className={`node-tool-btn ${hasBreak ? 'is-active' : ''}`}
+              aria-pressed={hasBreak}
+              onClick={() => setNodePageBreak(sectionId, node.id, !hasBreak)}
+              title="Page break before entry"
+            >
+              <Scissors size={16} />
+              Break
+            </button>
+            <button
+              type="button"
+              className="node-tool-btn"
+              onClick={() => {
+                duplicateNode(sectionId, node.id);
+                onClose();
+              }}
+              title="Duplicate entry"
+            >
+              <Copy size={16} />
+              Duplicate
+            </button>
+            <button
+              type="button"
+              className={`node-tool-btn ${node.included ? '' : 'is-active'}`}
+              aria-pressed={!node.included}
+              onClick={() => updateNode(sectionId, node.id, { included: !node.included })}
+              title={node.included ? 'Hide from CV' : 'Show in CV'}
+            >
+              {node.included ? <Eye size={16} /> : <EyeOff size={16} />}
+              {node.included ? 'Shown' : 'Hidden'}
+            </button>
+          </div>
+
+          {otherSections.length > 0 && (
+            <label className="field-group">
+              <span className="field-label">Move to section</span>
+              <select
+                className="field-input"
+                value=""
+                aria-label="Move to section"
+                onChange={(e) => {
+                  const targetId = e.target.value;
+                  if (!targetId) return;
+                  moveNodeToSection(sectionId, node.id, targetId);
+                  onClose();
+                }}
+              >
+                <option value="" disabled>
+                  Select destination section…
+                </option>
+                {otherSections.map((sec) => (
+                  <option key={sec.id} value={sec.id}>
+                    {sec.heading}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
-            style={{ alignSelf: 'flex-start' }}
-            onClick={() => setShowMeta((v) => !v)}
+            className="details-toggle"
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((v) => !v)}
           >
-            {showMeta ? 'Hide extra details' : 'Show extra details (dates, tags, URL)'}
+            <span>Details</span>
+            {detailsOpen ? <ChevronDown size={17} /> : <ChevronRight size={17} />}
           </button>
 
-          {showMeta && (
-            <div className="grid-2">
+          {detailsOpen && (
+            <div className="grid-2 details-grid">
               <label className="field-group">
                 <span className="field-label">Tag</span>
                 <input
-                  className="field-input field-sm"
+                  className="field-input"
                   placeholder="AI, Backend…"
                   value={node.meta.tag ?? ''}
                   onChange={(e) =>
@@ -330,7 +480,7 @@ function NodeEditorSheet({
               <label className="field-group">
                 <span className="field-label">Location</span>
                 <input
-                  className="field-input field-sm"
+                  className="field-input"
                   placeholder="Puducherry"
                   value={node.meta.location ?? ''}
                   onChange={(e) =>
@@ -341,7 +491,7 @@ function NodeEditorSheet({
               <label className="field-group">
                 <span className="field-label">Start Date</span>
                 <input
-                  className="field-input field-sm"
+                  className="field-input"
                   placeholder="2023"
                   value={node.meta.start_date ?? ''}
                   onChange={(e) =>
@@ -352,7 +502,7 @@ function NodeEditorSheet({
               <label className="field-group">
                 <span className="field-label">End Date</span>
                 <input
-                  className="field-input field-sm"
+                  className="field-input"
                   placeholder="2027 / Present"
                   value={node.meta.end_date ?? ''}
                   onChange={(e) =>
@@ -363,7 +513,7 @@ function NodeEditorSheet({
               <label className="field-group">
                 <span className="field-label">Proficiency / Note</span>
                 <input
-                  className="field-input field-sm"
+                  className="field-input"
                   placeholder="Fluent / *pursuing"
                   value={node.meta.proficiency ?? node.meta.note ?? ''}
                   onChange={(e) => {
@@ -378,7 +528,7 @@ function NodeEditorSheet({
               <label className="field-group">
                 <span className="field-label">URL</span>
                 <input
-                  className="field-input field-sm"
+                  className="field-input"
                   placeholder="https://..."
                   value={node.meta.url ?? ''}
                   onChange={(e) =>
@@ -389,7 +539,7 @@ function NodeEditorSheet({
               <label className="field-group grid-span-2">
                 <span className="field-label">Tech Stack (comma-separated)</span>
                 <input
-                  className="field-input field-sm"
+                  className="field-input"
                   placeholder="Rust, mDNS, sshfs, TLS"
                   value={node.meta.tech_stack.join(', ')}
                   onChange={(e) =>
@@ -406,17 +556,16 @@ function NodeEditorSheet({
           )}
         </div>
 
-        <div className="ol-sheet-foot">
+        <div className="sheet-panel-foot">
           <button
             type="button"
-            className="btn btn-ghost btn-sm"
-            style={{ color: 'var(--ui-danger)' }}
+            className="btn btn-ghost btn-danger"
             onClick={() => {
               removeNode(sectionId, node.id);
               onClose();
             }}
           >
-            <Trash2 size={14} />
+            <Trash2 size={16} />
             Delete
           </button>
 
@@ -424,7 +573,7 @@ function NodeEditorSheet({
             {depth + 1 < MAX_NODE_DEPTH && (
               <button
                 type="button"
-                className="btn btn-ghost btn-sm"
+                className="btn btn-ghost"
                 onClick={() => {
                   addNode(sectionId, node.id, {
                     kind: depth === 0 ? 'bullet' : 'detail',
@@ -434,11 +583,11 @@ function NodeEditorSheet({
                   onClose();
                 }}
               >
-                <Plus size={14} />
+                <Plus size={17} />
                 Sub-bullet
               </button>
             )}
-            <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
+            <button type="button" className="btn btn-primary" onClick={onClose}>
               Done
             </button>
           </div>
@@ -448,41 +597,319 @@ function NodeEditorSheet({
   );
 }
 
-/**
- * Calm, spacious Outliner + Drill-Down Editor:
- * 1. Overview: Clean scannable list of sections (no open inputs!).
- * 2. Section view: Single section's indented outline + Reorder toggle.
- * 3. Node editor sheet: Focused editing for ONE entry/bullet at a time.
- */
+function AddSectionSheet({ onClose }: { onClose: () => void }) {
+  const addSection = useCvStore((s) => s.addSection);
+  const updateSectionLayout = useCvStore((s) => s.updateSectionLayout);
+
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [heading, setHeading] = useState(SECTION_TEMPLATES[0]?.heading ?? 'NEW SECTION');
+  const [headingDirty, setHeadingDirty] = useState(false);
+
+  useBackHandler(true, () => {
+    onClose();
+    return true;
+  });
+
+  const selected = SECTION_TEMPLATES[selectedIdx] ?? SECTION_TEMPLATES[0];
+
+  const handlePickTemplate = (idx: number) => {
+    setSelectedIdx(idx);
+    const tpl = SECTION_TEMPLATES[idx];
+    if (tpl && (!headingDirty || !heading.trim())) {
+      setHeading(tpl.heading);
+      setHeadingDirty(false);
+    }
+  };
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!selected) return;
+    const finalHeading = (heading.trim() || selected.heading).toUpperCase();
+    addSection(finalHeading, selected.kind);
+    const newId = useCvStore.getState().activeSectionId;
+    if (newId) {
+      updateSectionLayout(newId, selected.layout);
+    }
+    onClose();
+  };
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div
+        className="sheet-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Add section"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="sheet-panel-head">
+          <span className="sheet-panel-title">Add Section</span>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+            <X size={20} />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit}>
+          <div className="sheet-panel-body">
+            <div className="field-group">
+              <span className="field-label">Choose Template</span>
+              <div className="template-grid">
+                {SECTION_TEMPLATES.map((tpl, idx) => {
+                  const isSelected = idx === selectedIdx;
+                  return (
+                    <button
+                      key={`${tpl.kind}-${tpl.label}`}
+                      type="button"
+                      className={`template-tile ${isSelected ? 'is-selected is-active' : ''}`}
+                      aria-pressed={isSelected}
+                      onClick={() => handlePickTemplate(idx)}
+                    >
+                      <span className="template-tile-title">{tpl.label}</span>
+                      <span className="template-tile-desc">{tpl.description}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <label className="field-group">
+              <span className="field-label">Section Heading</span>
+              <input
+                className="field-input"
+                placeholder={selected?.heading ?? 'NEW SECTION'}
+                value={heading}
+                onChange={(e) => {
+                  setHeading(e.target.value.toUpperCase());
+                  setHeadingDirty(true);
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="sheet-panel-foot">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary">
+              <Plus size={17} />
+              Create Section
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function HeaderEditor({ onBack }: { onBack: () => void }) {
+  const cv = useCvStore((s) => s.cv);
+  const updateHeader = useCvStore((s) => s.updateHeader);
+  const addHeaderLink = useCvStore((s) => s.addHeaderLink);
+  const updateHeaderLink = useCvStore((s) => s.updateHeaderLink);
+  const removeHeaderLink = useCvStore((s) => s.removeHeaderLink);
+  const moveHeaderLink = useCvStore((s) => s.moveHeaderLink);
+  const [editingLinkIdx, setEditingLinkIdx] = useState<number | null>(null);
+
+  return (
+    <div className="ol-view">
+      <div className="ol-nav-bar">
+        <button type="button" className="ol-back-btn" onClick={onBack}>
+          <ChevronLeft size={19} />
+          CV Outline
+        </button>
+        <span className="count-pill">Locked from AI</span>
+      </div>
+
+      <div className="ol-sec-title">Header &amp; Contact</div>
+
+      <div className="form-stack">
+        <label className="field-group">
+          <span className="field-label">Full Name</span>
+          <input
+            className="field-input"
+            value={cv.header.full_name}
+            onChange={(e) => updateHeader({ full_name: e.target.value })}
+          />
+        </label>
+        <label className="field-group">
+          <span className="field-label">Degree / Headline Tag</span>
+          <input
+            className="field-input"
+            value={cv.header.degree_tag ?? ''}
+            onChange={(e) => updateHeader({ degree_tag: e.target.value || null })}
+          />
+        </label>
+        <div className="grid-2">
+          <label className="field-group">
+            <span className="field-label">Phone</span>
+            <input
+              className="field-input"
+              value={cv.header.phone ?? ''}
+              onChange={(e) => updateHeader({ phone: e.target.value || null })}
+            />
+          </label>
+          <label className="field-group">
+            <span className="field-label">Location</span>
+            <input
+              className="field-input"
+              value={cv.header.location ?? ''}
+              onChange={(e) => updateHeader({ location: e.target.value || null })}
+            />
+          </label>
+        </div>
+        <label className="field-group">
+          <span className="field-label">Email</span>
+          <input
+            className="field-input"
+            value={cv.header.email ?? ''}
+            onChange={(e) => updateHeader({ email: e.target.value || null })}
+          />
+        </label>
+      </div>
+
+      <div className="ol-group-head">
+        <span>Profile Links</span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-snug"
+          onClick={() => {
+            addHeaderLink();
+            setEditingLinkIdx(cv.header.links.length);
+          }}
+        >
+          <Plus size={17} />
+          Add Link
+        </button>
+      </div>
+
+      <div className="flat-list">
+        {cv.header.links.map((link, idx) => (
+          <div key={idx} className="ol-link-row">
+            <div
+              className="ol-row ol-link-main"
+              role="button"
+              tabIndex={0}
+              onClick={() => setEditingLinkIdx(editingLinkIdx === idx ? null : idx)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setEditingLinkIdx(editingLinkIdx === idx ? null : idx);
+                }
+              }}
+            >
+              <div className="ol-row-main">
+                <div className="ol-row-title">{link.label || `Link ${idx + 1}`}</div>
+                <div className="ol-row-sub">{link.display || link.url}</div>
+              </div>
+              <div className="ol-reorder-btns" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="icon-btn ol-ctrl"
+                  disabled={idx === 0}
+                  onClick={() => moveHeaderLink(idx, -1)}
+                  aria-label="Move link up"
+                >
+                  <ArrowUp size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn ol-ctrl"
+                  disabled={idx === cv.header.links.length - 1}
+                  onClick={() => moveHeaderLink(idx, 1)}
+                  aria-label="Move link down"
+                >
+                  <ArrowDown size={18} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn ol-ctrl btn-danger"
+                  onClick={() => removeHeaderLink(idx)}
+                  aria-label="Delete link"
+                >
+                  <Trash2 size={18} />
+                </button>
+              </div>
+            </div>
+
+            {editingLinkIdx === idx && (
+              <div className="grid-2 ol-link-edit">
+                <input
+                  className="field-input"
+                  placeholder="Label (LinkedIn)"
+                  value={link.label}
+                  onChange={(e) => updateHeaderLink(idx, { label: e.target.value })}
+                />
+                <input
+                  className="field-input"
+                  placeholder="Display text"
+                  value={link.display}
+                  onChange={(e) => updateHeaderLink(idx, { display: e.target.value })}
+                />
+                <input
+                  className="field-input grid-span-2 mono"
+                  placeholder="https://..."
+                  value={link.url}
+                  onChange={(e) => updateHeaderLink(idx, { url: e.target.value })}
+                />
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function DirectEditTab() {
   const cv = useCvStore((s) => s.cv);
   const activeSectionId = useCvStore((s) => s.activeSectionId);
   const setActiveSectionId = useCvStore((s) => s.setActiveSectionId);
   const setCv = useCvStore((s) => s.setCv);
   const backendUrl = useCvStore((s) => s.settings.backendUrl);
-  const backendHealth = useCvStore((s) => s.backendHealth);
+  const resetCv = useCvStore((s) => s.resetCv);
 
-  const updateHeader = useCvStore((s) => s.updateHeader);
-  const addHeaderLink = useCvStore((s) => s.addHeaderLink);
-  const updateHeaderLink = useCvStore((s) => s.updateHeaderLink);
-  const removeHeaderLink = useCvStore((s) => s.removeHeaderLink);
-  const moveHeaderLink = useCvStore((s) => s.moveHeaderLink);
-
-  const addSection = useCvStore((s) => s.addSection);
+  const duplicateSection = useCvStore((s) => s.duplicateSection);
   const updateSection = useCvStore((s) => s.updateSection);
-  const updateSectionLayout = useCvStore((s) => s.updateSectionLayout);
   const removeSection = useCvStore((s) => s.removeSection);
-  const moveSection = useCvStore((s) => s.moveSection);
+  const moveSectionTo = useCvStore((s) => s.moveSectionTo);
+  const moveNodeTo = useCvStore((s) => s.moveNodeTo);
   const addNode = useCvStore((s) => s.addNode);
 
-  const [reorderMode, setReorderMode] = useState(false);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
-  const [editingLinkIdx, setEditingLinkIdx] = useState<number | null>(null);
+  const [addSectionOpen, setAddSectionOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [saveMsg, setSaveMsg] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   const currentSection = cv.sections.find((s) => s.id === activeSectionId) ?? null;
   const viewingHeader = activeSectionId === 'header';
+
+  const sectionDrag = useDragReorder(cv.sections.length, moveSectionTo);
+  const nodeDrag = useDragReorder(currentSection?.nodes.length ?? 0, (fromIdx, toIdx) => {
+    if (currentSection) moveNodeTo(currentSection.id, fromIdx, toIdx);
+  });
+  const { clearDrag: clearSectionDrag } = sectionDrag;
+  const { clearDrag: clearNodeDrag } = nodeDrag;
+
+  useEffect(() => {
+    clearSectionDrag();
+    clearNodeDrag();
+  }, [activeSectionId, clearSectionDrag, clearNodeDrag]);
+
+  useBackHandler(menuOpen, () => {
+    setMenuOpen(false);
+    return true;
+  });
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [menuOpen]);
 
   const handleExportJson = () => {
     const blob = new Blob([JSON.stringify(cv, null, 2)], { type: 'application/json' });
@@ -492,6 +919,7 @@ export function DirectEditTab() {
     a.download = `${cv.header.full_name.replace(/\s+/g, '_')}_cv_v2.json`;
     a.click();
     URL.revokeObjectURL(url);
+    setMenuOpen(false);
   };
 
   const handleImportJson = (e: ChangeEvent<HTMLInputElement>) => {
@@ -507,6 +935,7 @@ export function DirectEditTab() {
     };
     reader.readAsText(file);
     e.target.value = '';
+    setMenuOpen(false);
   };
 
   const handleSaveToDb = async () => {
@@ -520,162 +949,11 @@ export function DirectEditTab() {
     }
   };
 
-  // =========================================================================
-  // VIEW 2A: FOCUSED HEADER & CONTACT EDITOR
-  // =========================================================================
   if (viewingHeader) {
-    return (
-      <div className="ol-view">
-        <div className="ol-nav-bar">
-          <button
-            type="button"
-            className="ol-back-btn"
-            onClick={() => {
-              setEditingLinkIdx(null);
-              setActiveSectionId('');
-            }}
-          >
-            <ArrowLeft size={16} />
-            All Sections
-          </button>
-          <span className="count-pill">Locked from AI</span>
-        </div>
-
-        <div className="ol-sec-title">Header &amp; Contact</div>
-
-        <div className="ol-card-clean">
-          <label className="field-group">
-            <span className="field-label">Full Name</span>
-            <input
-              className="field-input"
-              value={cv.header.full_name}
-              onChange={(e) => updateHeader({ full_name: e.target.value })}
-            />
-          </label>
-          <label className="field-group">
-            <span className="field-label">Degree / Headline Tag</span>
-            <input
-              className="field-input"
-              value={cv.header.degree_tag ?? ''}
-              onChange={(e) => updateHeader({ degree_tag: e.target.value || null })}
-            />
-          </label>
-          <div className="grid-2">
-            <label className="field-group">
-              <span className="field-label">Phone</span>
-              <input
-                className="field-input"
-                value={cv.header.phone ?? ''}
-                onChange={(e) => updateHeader({ phone: e.target.value || null })}
-              />
-            </label>
-            <label className="field-group">
-              <span className="field-label">Location</span>
-              <input
-                className="field-input"
-                value={cv.header.location ?? ''}
-                onChange={(e) => updateHeader({ location: e.target.value || null })}
-              />
-            </label>
-          </div>
-          <label className="field-group">
-            <span className="field-label">Email</span>
-            <input
-              className="field-input"
-              value={cv.header.email ?? ''}
-              onChange={(e) => updateHeader({ email: e.target.value || null })}
-            />
-          </label>
-        </div>
-
-        <div className="ol-group-head">
-          <span>Profile Links</span>
-          <button
-            type="button"
-            className="btn btn-primary btn-xs"
-            onClick={() => {
-              addHeaderLink();
-              setEditingLinkIdx(cv.header.links.length);
-            }}
-          >
-            <Plus size={12} />
-            Add Link
-          </button>
-        </div>
-
-        <div className="ol-list">
-          {cv.header.links.map((link, idx) => (
-            <div key={idx} className="ol-card-clean" style={{ gap: 8 }}>
-              <div className="ol-row" style={{ padding: 0, border: 'none', background: 'transparent' }} onClick={() => setEditingLinkIdx(editingLinkIdx === idx ? null : idx)}>
-                <div className="ol-row-main">
-                  <div className="ol-row-title">{link.label || `Link ${idx + 1}`}</div>
-                  <div className="ol-row-sub">{link.display || link.url}</div>
-                </div>
-                <div className="ol-reorder-btns" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="ol-ctrl"
-                    disabled={idx === 0}
-                    onClick={() => moveHeaderLink(idx, -1)}
-                    aria-label="Move link up"
-                  >
-                    <ArrowUp size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ol-ctrl"
-                    disabled={idx === cv.header.links.length - 1}
-                    onClick={() => moveHeaderLink(idx, 1)}
-                    aria-label="Move link down"
-                  >
-                    <ArrowDown size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ol-ctrl ol-ctrl-danger"
-                    onClick={() => removeHeaderLink(idx)}
-                    aria-label="Delete link"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                </div>
-              </div>
-
-              {editingLinkIdx === idx && (
-                <div className="grid-2" style={{ paddingTop: 6, borderTop: '1px solid var(--ui-border)' }}>
-                  <input
-                    className="field-input field-sm"
-                    placeholder="Label (LinkedIn)"
-                    value={link.label}
-                    onChange={(e) => updateHeaderLink(idx, { label: e.target.value })}
-                  />
-                  <input
-                    className="field-input field-sm"
-                    placeholder="Display text"
-                    value={link.display}
-                    onChange={(e) => updateHeaderLink(idx, { display: e.target.value })}
-                  />
-                  <input
-                    className="field-input field-sm grid-span-2"
-                    placeholder="https://..."
-                    value={link.url}
-                    onChange={(e) => updateHeaderLink(idx, { url: e.target.value })}
-                  />
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </div>
-    );
+    return <HeaderEditor onBack={() => setActiveSectionId('')} />;
   }
 
-  // =========================================================================
-  // VIEW 2B: FOCUSED SINGLE-SECTION OUTLINE
-  // =========================================================================
   if (currentSection) {
-    const isTwoCol =
-      currentSection.layout.columns >= 2 || currentSection.layout.display === 'two_column_list';
     const found = editingNodeId ? findNodeById(currentSection.nodes, editingNodeId) : null;
 
     return (
@@ -685,151 +963,113 @@ export function DirectEditTab() {
             type="button"
             className="ol-back-btn"
             onClick={() => {
-              setReorderMode(false);
               setEditingNodeId(null);
               setActiveSectionId('');
             }}
           >
-            <ArrowLeft size={16} />
-            All Sections
+            <ChevronLeft size={19} />
+            CV Outline
           </button>
 
-          <button
-            type="button"
-            className="icon-btn icon-btn-danger"
-            title="Delete section"
-            onClick={() => {
-              removeSection(currentSection.id);
-              setActiveSectionId('');
-            }}
-          >
-            <Trash2 size={15} />
-          </button>
+          <div className="row-actions">
+            <button
+              type="button"
+              className="icon-btn"
+              title="Duplicate section"
+              aria-label="Duplicate section"
+              onClick={() => duplicateSection(currentSection.id)}
+            >
+              <Copy size={18} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn btn-danger"
+              title="Delete section"
+              aria-label="Delete section"
+              onClick={() => {
+                removeSection(currentSection.id);
+                setActiveSectionId('');
+              }}
+            >
+              <Trash2 size={18} />
+            </button>
+          </div>
         </div>
 
         <div className="ol-sec-settings">
           <input
-            className="ol-heading-input"
+            className="field-input ol-heading-input"
             value={currentSection.heading}
             onChange={(e) =>
               updateSection(currentSection.id, { heading: e.target.value.toUpperCase() })
             }
             aria-label="Section heading"
           />
-          <div className="ol-chip-bar">
-            <select
-              className="ol-pill-select"
-              value={currentSection.kind}
-              onChange={(e) =>
-                updateSection(currentSection.id, { kind: e.target.value as SectionKind })
-              }
-            >
-              {SECTION_KIND_OPTIONS.map((o) => (
-                <option key={o.kind} value={o.kind}>
-                  {o.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className={`ol-chip ${isTwoCol ? 'is-on' : ''}`}
-              onClick={() =>
-                updateSectionLayout(currentSection.id, {
-                  columns: isTwoCol ? 1 : 2,
-                  display: isTwoCol ? 'bullet_list' : 'two_column_list',
-                })
-              }
-            >
-              <Columns2 size={12} />
-              {isTwoCol ? '2 Col' : '1 Col'}
-            </button>
-            <button
-              type="button"
-              className={`ol-chip ${currentSection.layout.page_break_before ? 'is-on' : ''}`}
-              onClick={() =>
-                updateSectionLayout(currentSection.id, {
-                  page_break_before: !currentSection.layout.page_break_before,
-                })
-              }
-            >
-              <Scissors size={12} />
-              Break
-            </button>
-            <button
-              type="button"
-              className={`ol-chip ${reorderMode ? 'is-on' : ''}`}
-              onClick={() => setReorderMode((v) => !v)}
-            >
-              <ArrowUpDown size={12} />
-              {reorderMode ? 'Done' : 'Reorder'}
-            </button>
-          </div>
         </div>
 
-        <div className="ol-hint">
-          {reorderMode
-            ? 'Use ↑ ↓ to reorder entries, → to nest inside the entry above, ← to promote.'
-            : 'Tap any entry to edit its text, Markdown, tags, or add sub-bullets.'}
-        </div>
-
-        <div className="ol-list">
+        <div className="flat-list">
           {currentSection.nodes.length === 0 ? (
-            <div className="ol-empty">No entries yet. Tap <strong>+ Add Entry</strong> below.</div>
+            <div className="empty-state">No entries yet.</div>
           ) : (
-            currentSection.nodes.map((node, idx) => (
-              <OutlineRow
-                key={node.id}
-                section={currentSection}
-                node={node}
-                depth={0}
-                index={idx}
-                siblingCount={currentSection.nodes.length}
-                reorderMode={reorderMode}
-                onSelect={(id) => setEditingNodeId(id)}
-              />
-            ))
+            currentSection.nodes.map((node, idx) => {
+              const rowDrag = nodeDrag.getRowDragProps(node.id);
+              return (
+                <OutlineRow
+                  key={node.id}
+                  section={currentSection}
+                  node={node}
+                  depth={0}
+                  onSelect={(id) => setEditingNodeId(id)}
+                  dragHandleProps={nodeDrag.getHandleProps(node.id, idx)}
+                  dragRowClass={rowDrag.className}
+                  dragRowStyle={rowDrag.style}
+                />
+              );
+            })
           )}
         </div>
 
-        <button
-          type="button"
-          className="btn btn-primary"
-          style={{ width: '100%' }}
-          onClick={() => {
-            addNode(currentSection.id, null, {
-              kind:
-                currentSection.kind === 'projects'
-                  ? 'project'
-                  : currentSection.kind === 'experience'
-                    ? 'role'
-                    : currentSection.kind === 'education'
-                      ? 'education'
-                      : currentSection.kind === 'skills'
-                        ? 'group'
-                        : currentSection.kind === 'certifications'
-                          ? 'cert'
-                          : currentSection.kind === 'languages'
-                            ? 'language'
-                            : 'entry',
-              label: currentSection.kind === 'about' ? null : '',
-              text: '',
-            });
-            const latest = useCvStore
-              .getState()
-              .cv.sections.find((s) => s.id === currentSection.id);
-            const newest = latest?.nodes[latest.nodes.length - 1];
-            if (newest) setEditingNodeId(newest.id);
-          }}
-        >
-          <Plus size={15} />
-          Add Entry
-        </button>
+        <div className="ol-view-foot is-end">
+          <button
+            type="button"
+            className="btn btn-add-soft"
+            onClick={() => {
+              addNode(currentSection.id, null, {
+                kind:
+                  currentSection.kind === 'projects'
+                    ? 'project'
+                    : currentSection.kind === 'experience'
+                      ? 'role'
+                      : currentSection.kind === 'education'
+                        ? 'education'
+                        : currentSection.kind === 'skills'
+                          ? 'group'
+                          : currentSection.kind === 'certifications'
+                            ? 'cert'
+                            : currentSection.kind === 'languages'
+                              ? 'language'
+                              : 'entry',
+                label: currentSection.kind === 'about' ? null : '',
+                text: '',
+              });
+              const latest = useCvStore
+                .getState()
+                .cv.sections.find((s) => s.id === currentSection.id);
+              const newest = latest?.nodes[latest.nodes.length - 1];
+              if (newest) setEditingNodeId(newest.id);
+            }}
+          >
+            <Plus size={17} />
+            Add Entry
+          </button>
+        </div>
 
         {found && (
           <NodeEditorSheet
             sectionId={currentSection.id}
             node={found.node}
             depth={found.depth}
+            index={found.index}
             onClose={() => setEditingNodeId(null)}
           />
         )}
@@ -837,32 +1077,73 @@ export function DirectEditTab() {
     );
   }
 
-  // =========================================================================
-  // VIEW 1: CLEAN STRUCTURE OVERVIEW (Default — Zero Clutter!)
-  // =========================================================================
   return (
     <div className="ol-view">
-      <div className="ol-nav-bar">
-        <span className="ol-overview-title">CV Outline</span>
+      <div className="view-head">
+        <h2 className="view-title">CV Outline</h2>
         <div className="row-actions">
-          {saveMsg && <span className="utility-hint">{saveMsg}</span>}
-          {backendHealth && (
-            <button type="button" className="btn btn-primary btn-xs" onClick={() => void handleSaveToDb()}>
-              <Save size={12} />
-              Save
+          <div className="menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="More actions"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title="More actions"
+              onClick={() => setMenuOpen((v) => !v)}
+            >
+              <MoreHorizontal size={22} />
             </button>
-          )}
-          <button type="button" className="btn btn-ghost btn-xs" onClick={handleExportJson} title="Export JSON">
-            <Download size={12} />
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-xs"
-            onClick={() => fileInputRef.current?.click()}
-            title="Import JSON"
-          >
-            <Upload size={12} />
-          </button>
+            {menuOpen && (
+              <div className="view-popover" role="menu" aria-label="CV actions">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={() => {
+                    void handleSaveToDb();
+                    setMenuOpen(false);
+                  }}
+                >
+                  <Save size={17} />
+                  {saveMsg ? `Save (${saveMsg})` : 'Save'}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={() => fileInputRef.current?.click()}
+                >
+                  <Upload size={17} />
+                  Import JSON
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item"
+                  onClick={handleExportJson}
+                >
+                  <Download size={17} />
+                  Export JSON
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="menu-item menu-item-danger"
+                  onClick={() => {
+                    if (window.confirm('Reset the CV to the default document?')) {
+                      resetCv();
+                      setActiveSectionId('');
+                    }
+                    setMenuOpen(false);
+                  }}
+                >
+                  <RotateCcw size={17} />
+                  Reset CV
+                </button>
+              </div>
+            )}
+          </div>
           <input
             ref={fileInputRef}
             type="file"
@@ -873,69 +1154,64 @@ export function DirectEditTab() {
         </div>
       </div>
 
-      {/* Header Row */}
-      <div
-        className="ol-row ol-header-row"
-        role="button"
-        tabIndex={0}
-        onClick={() => setActiveSectionId('header')}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') setActiveSectionId('header');
-        }}
-      >
-        <div className="ol-row-main">
-          <div className="ol-row-title">Header &amp; Contact</div>
-          <div className="ol-row-sub">
-            {cv.header.full_name} · {cv.header.links.length} links
-          </div>
-        </div>
-        <ChevronRight size={16} className="ol-chev" />
-      </div>
-
-      <div className="ol-group-head">
-        <span>Sections ({cv.sections.length})</span>
-        <button
-          type="button"
-          className={`ol-chip ${reorderMode ? 'is-on' : ''}`}
-          onClick={() => setReorderMode((v) => !v)}
+      <div className="flat-list">
+        <div
+          className="ol-row ol-header-row"
+          role="button"
+          tabIndex={0}
+          onClick={() => setActiveSectionId('header')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveSectionId('header');
+            }
+          }}
         >
-          <ArrowUpDown size={12} />
-          {reorderMode ? 'Done' : 'Reorder'}
-        </button>
-      </div>
+          <span className="ol-vis-btn ol-lock-slot" aria-hidden="true">
+            <Lock size={18} />
+          </span>
+          <div className="ol-row-main">
+            <div className="ol-row-title">Header &amp; Contact</div>
+            <div className="ol-row-sub">
+              {cv.header.full_name} · <span className="tabular">{cv.header.links.length}</span> links
+            </div>
+          </div>
+          <ChevronRight size={20} className="ol-chev" />
+        </div>
 
-      <div className="ol-list">
         {cv.sections.map((section, idx) => {
           const stats = countAllNodes(section.nodes);
           const meta: string[] = [`${stats.shown}/${stats.total} shown`];
           if (section.layout.columns >= 2) meta.push('2 col');
           if (section.layout.page_break_before) meta.push('page break');
+          const rowDrag = sectionDrag.getRowDragProps(section.id);
 
           return (
             <div
               key={section.id}
-              className={`ol-row ${section.included ? '' : 'is-hidden'}`}
+              className={`ol-row ${section.included ? '' : 'is-hidden'} ${rowDrag.className}`}
+              style={rowDrag.style}
               role="button"
               tabIndex={0}
-              onClick={() => {
-                if (!reorderMode) setActiveSectionId(section.id);
-              }}
+              onClick={() => setActiveSectionId(section.id)}
               onKeyDown={(e) => {
-                if (!reorderMode && (e.key === 'Enter' || e.key === ' ')) {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
                   setActiveSectionId(section.id);
                 }
               }}
             >
               <button
                 type="button"
-                className="ol-vis-btn"
+                className="icon-btn ol-vis-btn"
                 title={section.included ? 'Hide section' : 'Show section'}
+                aria-label={section.included ? 'Hide section' : 'Show section'}
                 onClick={(e) => {
                   e.stopPropagation();
                   updateSection(section.id, { included: !section.included });
                 }}
               >
-                {section.included ? <Eye size={14} /> : <EyeOff size={14} />}
+                {section.included ? <Eye size={19} /> : <EyeOff size={19} />}
               </button>
 
               <div className="ol-row-main">
@@ -943,44 +1219,36 @@ export function DirectEditTab() {
                 <div className="ol-row-sub">{meta.join(' · ')}</div>
               </div>
 
-              {reorderMode ? (
-                <div className="ol-reorder-btns" onClick={(e) => e.stopPropagation()}>
-                  <button
-                    type="button"
-                    className="ol-ctrl"
-                    disabled={idx === 0}
-                    onClick={() => moveSection(section.id, -1)}
-                    aria-label="Move section up"
-                  >
-                    <ArrowUp size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ol-ctrl"
-                    disabled={idx === cv.sections.length - 1}
-                    onClick={() => moveSection(section.id, 1)}
-                    aria-label="Move section down"
-                  >
-                    <ArrowDown size={13} />
-                  </button>
-                </div>
-              ) : (
-                <ChevronRight size={16} className="ol-chev" />
-              )}
+              <div className="ol-row-end">
+                <span className="word-pill">{countSectionWords(section)}w</span>
+                <ChevronRight size={20} className="ol-chev" />
+                <button
+                  type="button"
+                  className="drag-handle"
+                  aria-label="Drag to reorder"
+                  onClick={(e) => e.stopPropagation()}
+                  {...sectionDrag.getHandleProps(section.id, idx)}
+                >
+                  <GripVertical size={18} />
+                </button>
+              </div>
             </div>
           );
         })}
       </div>
 
-      <button
-        type="button"
-        className="btn btn-ghost"
-        style={{ width: '100%' }}
-        onClick={() => addSection('NEW SECTION', 'custom')}
-      >
-        <Plus size={14} />
-        Add Section
-      </button>
+      <div className="ol-view-foot is-end">
+        <button
+          type="button"
+          className="btn btn-add-soft"
+          onClick={() => setAddSectionOpen(true)}
+        >
+          <Plus size={17} />
+          Add Section
+        </button>
+      </div>
+
+      {addSectionOpen && <AddSectionSheet onClose={() => setAddSectionOpen(false)} />}
     </div>
   );
 }

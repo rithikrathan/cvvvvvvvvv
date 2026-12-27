@@ -1,6 +1,14 @@
+:root {
+  --cv-margin-mm: 10mm;
+  --cv-font-scale: 1;
+  --cv-line-height: 1.32;
+  --cv-section-gap: 12px;
+}
+
 @page {
   size: A4 portrait;
   margin: 10mm;
+  margin: var(--cv-margin-mm, 10mm);
 }
 
 @media print {
@@ -14,9 +22,16 @@
   }
 
   .no-print,
-  .page-break-guide,
   .manual-break-banner,
-  .section-float-bar {
+  .page-gap-band,
+  .page-break-guide,
+  .diff-overlay-chip,
+  .preview-flap,
+  .selection-dock,
+  .mobile-peek-bar,
+  .mobile-bottom-nav,
+  .preview-toolbar,
+  .preview-sheet-head {
     display: none !important;
   }
 
@@ -35,37 +50,170 @@
   }
 
   .cv-sheet {
+    position: relative;
     width: 100% !important;
     min-height: auto !important;
     margin: 0 !important;
     padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: var(--font-cv, 'Liberation Serif', Georgia, 'Times New Roman', Times, serif);
+    font-size: calc(10.5pt * var(--cv-font-scale, 1));
+    line-height: var(--cv-line-height, 1.32);
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
   }
 
-  .cv-page-break-before {
-    break-before: page;
-    page-break-before: always;
+  .cv-header {
+    text-align: center;
+    position: relative;
+    break-inside: avoid;
+    break-after: avoid;
+  }
+
+  .cv-name {
+    margin: 0 0 10px;
+    font-weight: 700;
+    line-height: 1.15;
+  }
+
+  .cv-name-underline {
+    display: inline-block;
+    border-bottom: 1.4px solid #000000;
+    padding-bottom: 1px;
+  }
+
+  .cv-name-main {
+    font-size: calc(19pt * var(--cv-font-scale, 1));
+    font-weight: 700;
+  }
+
+  .cv-degree-tag {
+    font-size: calc(11pt * var(--cv-font-scale, 1));
+    font-weight: 400;
+  }
+
+  .cv-contact-line {
+    font-size: calc(9.8pt * var(--cv-font-scale, 1));
+    line-height: var(--cv-line-height, 1.32);
+    color: #000000;
+  }
+
+  .cv-sep {
+    margin: 0 2px;
+  }
+
+  .cv-link {
+    color: #0b57d0;
+    text-decoration: underline;
+  }
+
+  .cv-project-link {
+    color: #000000;
+    text-decoration: none;
+  }
+
+  .cv-divider {
+    border: none;
+    border-top: 1px solid #000000;
+    margin: calc(var(--cv-section-gap, 12px) * 0.83) 0
+      max(18px, calc(var(--cv-section-gap, 12px) * 1.6));
+  }
+
+  .cv-section {
+    position: relative;
+    margin-bottom: var(--cv-section-gap, 12px);
   }
 
   .cv-heading {
+    margin: 0 0 6px;
+    font-size: calc(10pt * var(--cv-font-scale, 1));
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    text-transform: uppercase;
+    color: #000000;
     break-after: avoid;
     page-break-after: avoid;
   }
 
-  .cv-list-item {
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-
   .cv-summary {
+    margin: 0;
+    text-indent: 34px;
+    font-size: calc(10.2pt * var(--cv-font-scale, 1));
+    line-height: var(--cv-line-height, 1.32);
     orphans: 2;
     widows: 2;
   }
 
+  .cv-list {
+    margin: 0;
+    padding-left: 38px;
+    list-style-type: disc;
+  }
+
+  .cv-list-item {
+    margin-bottom: 2px;
+    font-size: calc(10.2pt * var(--cv-font-scale, 1));
+    line-height: var(--cv-line-height, 1.32);
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .cv-sublist {
+    margin: 2px 0 4px;
+    padding-left: 18px;
+    list-style-type: circle;
+  }
+
+  .cv-sublist-nested {
+    list-style-type: square;
+  }
+
+  .cv-list-two-col {
+    columns: 2;
+    column-gap: 32px;
+  }
+
+  .cv-list-two-col .cv-list-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .cv-inline-code {
+    font-family: var(--font-mono, 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace);
+    font-size: 0.9em;
+    background: #f1f5f9;
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+
+  .cv-empty-hint {
+    margin: 0;
+    font-family: var(--font-ui, 'Source Serif 4', 'Lora', 'Liberation Serif', Georgia, 'Times New Roman', serif);
+    font-size: 11px;
+    font-style: italic;
+    color: #64748b;
+  }
+
+  .cv-page-break-before,
+  section.cv-page-break-before,
+  .cv-section.cv-page-break-before,
+  li.cv-page-break-before,
+  .cv-list-item.cv-page-break-before {
+    break-before: page !important;
+    page-break-before: always !important;
+  }
+
   .cv-sheet a {
-    color: #0b57d0 !important;
+    color: #000000 !important;
+  }
+
+  .cv-sheet a.cv-link {
     text-decoration: underline !important;
+  }
+
+  .cv-sheet a.cv-project-link {
+    text-decoration: none !important;
   }
 }

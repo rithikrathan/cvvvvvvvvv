@@ -7,8 +7,8 @@ use crate::{
     ats, db,
     error::{AppError, AppResult},
     models::{
-        AiEditRequest, AiEditResponse, AtsReport, AtsScoreRequest, TailorRequest, TailorResponse,
-        TailoredCvHistoryItem,
+        AiEditRequest, AiEditResponse, AtsReport, AtsScoreRequest, ListModelsRequest,
+        TailorRequest, TailorResponse, TailoredCvHistoryItem,
     },
     tailor, AppState,
 };
@@ -98,13 +98,31 @@ pub async fn ai_edit(
     )
     .await?;
 
+    let mut created_vault_entries = Vec::with_capacity(output.vault_entries_to_create.len());
+    for item in &output.vault_entries_to_create {
+        created_vault_entries.push(db::create_contribution(&state.pool, item).await?);
+    }
+
     Ok(Json(AiEditResponse {
         proposed_cv: output.proposed_cv,
         diffs: output.diffs,
         ats_report: output.ats_report,
         llm_provider: output.provider_name,
         llm_model: output.model_name,
+        reply_mode: output.reply_mode,
+        assistant_message: output.assistant_message,
+        created_vault_entries,
+        reasoning_content: output.reasoning_content,
     }))
+}
+
+/// POST /api/llm/models — Proxy the provider model list for Settings autocomplete.
+pub async fn list_llm_models(
+    State(state): State<AppState>,
+    Json(req): Json<ListModelsRequest>,
+) -> AppResult<Json<Vec<String>>> {
+    let models = tailor::list_llm_models(&state.http, &req).await?;
+    Ok(Json(models))
 }
 
 /// GET /api/tailor/history — List recent tailored CV runs from SQLite.

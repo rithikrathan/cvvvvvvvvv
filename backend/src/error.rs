@@ -25,12 +25,19 @@ pub enum AppError {
 
     #[error("Internal error: {0}")]
     Internal(#[from] anyhow::Error),
+
+    /// LLM JSON parse failure; carries the raw response so the client can
+    /// attach it to a diagnostic copy action.
+    #[error("{message}")]
+    LlmParse { message: String, raw_response: String },
 }
 
 #[derive(Serialize)]
 struct ErrorBody {
     error: String,
     code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<String>,
 }
 
 impl IntoResponse for AppError {
@@ -42,11 +49,17 @@ impl IntoResponse for AppError {
             AppError::Serialization(_) => (StatusCode::INTERNAL_SERVER_ERROR, "SERIALIZATION_ERROR"),
             AppError::Http(_) => (StatusCode::BAD_GATEWAY, "UPSTREAM_ERROR"),
             AppError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
+            AppError::LlmParse { .. } => (StatusCode::BAD_GATEWAY, "LLM_PARSE_ERROR"),
         };
 
+        let details = match &self {
+            AppError::LlmParse { raw_response, .. } => Some(raw_response.clone()),
+            _ => None,
+        };
         let body = ErrorBody {
             error: self.to_string(),
             code,
+            details,
         };
 
         (status, Json(body)).into_response()

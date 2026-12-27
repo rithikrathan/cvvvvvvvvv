@@ -139,6 +139,8 @@ pub struct CvNode {
     pub source: DataSource,
     pub included: bool,
     #[serde(default)]
+    pub page_break_before: bool,
+    #[serde(default)]
     pub children: Vec<CvNode>,
 }
 
@@ -318,6 +320,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                     meta: NodeMeta::default(),
                     source: DataSource::Base,
                     included: true,
+                    page_break_before: false,
                     children: Vec::new(),
                 }],
             });
@@ -340,6 +343,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                     meta: NodeMeta::default(),
                     source: c.source,
                     included: c.included,
+                    page_break_before: false,
                     children: Vec::new(),
                 })
                 .collect(),
@@ -362,6 +366,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                     meta: NodeMeta::default(),
                     source: DataSource::Base,
                     included: g.included,
+                    page_break_before: false,
                     children: Vec::new(),
                 })
                 .collect(),
@@ -389,6 +394,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                             meta: NodeMeta::default(),
                             source: p.source.clone(),
                             included: true,
+                            page_break_before: false,
                             children: Vec::new(),
                         })
                         .collect();
@@ -405,6 +411,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                         },
                         source: p.source,
                         included: p.included,
+                        page_break_before: false,
                         children,
                     }
                 })
@@ -433,6 +440,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                             meta: NodeMeta::default(),
                             source: DataSource::Base,
                             included: true,
+                            page_break_before: false,
                             children: Vec::new(),
                         })
                         .collect();
@@ -450,6 +458,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                         },
                         source: DataSource::Base,
                         included: e.included,
+                        page_break_before: false,
                         children,
                     }
                 })
@@ -478,6 +487,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                             meta: NodeMeta::default(),
                             source: e.source.clone(),
                             included: true,
+                            page_break_before: false,
                             children: Vec::new(),
                         })
                         .collect();
@@ -494,6 +504,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                         },
                         source: e.source,
                         included: e.included,
+                        page_break_before: false,
                         children,
                     }
                 })
@@ -524,6 +535,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                     },
                     source: DataSource::Base,
                     included: l.included,
+                    page_break_before: false,
                     children: Vec::new(),
                 })
                 .collect(),
@@ -552,6 +564,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                                 meta: NodeMeta::default(),
                                 source: it.source.clone(),
                                 included: true,
+                                page_break_before: false,
                                 children: Vec::new(),
                             })
                             .collect();
@@ -567,6 +580,7 @@ impl From<LegacyCvDocumentV1> for CvDocument {
                             },
                             source: it.source,
                             included: it.included,
+                            page_break_before: false,
                             children,
                         }
                     })
@@ -720,6 +734,12 @@ pub struct LlmOverride {
     pub api_key: Option<String>,
     pub base_url: Option<String>,
     pub model: Option<String>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub reasoning_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -795,6 +815,10 @@ pub struct SectionDiffSummary {
     pub summary: String,
 }
 
+fn default_reply_mode() -> String {
+    "edit".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AiEditResponse {
@@ -803,6 +827,25 @@ pub struct AiEditResponse {
     pub ats_report: AtsReport,
     pub llm_provider: String,
     pub llm_model: String,
+    #[serde(default = "default_reply_mode")]
+    pub reply_mode: String,
+    #[serde(default)]
+    pub assistant_message: Option<String>,
+    #[serde(default)]
+    pub created_vault_entries: Vec<ContributionEntry>,
+    /// Provider reasoning/thinking text, when the model returned any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ListModelsRequest {
+    pub provider: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -819,4 +862,47 @@ pub struct HealthResponse {
     pub llm_provider: String,
     pub llm_model: String,
     pub llm_configured: bool,
+}
+
+// =========================================================================
+// Flat JD / CV Entries
+// =========================================================================
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CvEntry {
+    pub id: String,
+    pub title: String,
+    pub company: Option<String>,
+    pub icon: String,
+    pub job_description: String,
+    pub contact_info: Option<String>,
+    pub document: CvDocument,
+    pub ats_report: Option<AtsReport>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct CreateCvEntryRequest {
+    pub title: String,
+    pub company: Option<String>,
+    pub icon: Option<String>,
+    pub job_description: Option<String>,
+    pub contact_info: Option<String>,
+    pub document: Option<CvDocument>,
+    pub clone_from_base: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct UpdateCvEntryRequest {
+    pub title: Option<String>,
+    pub company: Option<String>,
+    pub icon: Option<String>,
+    pub job_description: Option<String>,
+    pub contact_info: Option<String>,
+    pub document: Option<CvDocument>,
+    pub ats_report: Option<AtsReport>,
 }

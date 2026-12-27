@@ -1,11 +1,15 @@
-use sqlx::{sqlite::SqlitePoolOptions, Row, SqlitePool};
+use std::path::Path;
+
+use sqlx::{sqlite::SqliteConnectOptions, sqlite::SqlitePoolOptions, Row, SqlitePool};
 use uuid::Uuid;
 
 use crate::{
+    ats,
     error::{AppError, AppResult},
     models::{
-        parse_cv_json_lossless, AtsReport, CachedGithubRepo, ContributionEntry, CreateExtraRequest,
-        CvDocument, ExtraEntry, TailoredCvHistoryItem, UpsertContributionRequest,
+        parse_cv_json_lossless, AtsReport, CachedGithubRepo, ContributionEntry,
+        CreateCvEntryRequest, CreateExtraRequest, CvDocument, CvEntry, ExtraEntry,
+        TailoredCvHistoryItem, UpdateCvEntryRequest, UpsertContributionRequest,
     },
 };
 
@@ -15,12 +19,34 @@ pub async fn init_pool(database_url: &str) -> AppResult<SqlitePool> {
         .connect(database_url)
         .await?;
 
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .map_err(|e| AppError::Internal(e.into()))?;
+    migrate(&pool).await?;
 
     Ok(pool)
+}
+
+/// Open (or create) the SQLite database at a filesystem path.
+/// Used by the embedded mobile/desktop backend where URL encoding of app paths is fragile.
+pub async fn init_pool_at(path: &Path) -> AppResult<SqlitePool> {
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .create_if_missing(true);
+
+    let pool = SqlitePoolOptions::new()
+        .max_connections(5)
+        .connect_with(options)
+        .await?;
+
+    migrate(&pool).await?;
+
+    Ok(pool)
+}
+
+async fn migrate(pool: &SqlitePool) -> AppResult<()> {
+    sqlx::migrate!("./migrations")
+        .run(pool)
+        .await
+        .map_err(|e| AppError::Internal(e.into()))?;
+    Ok(())
 }
 
 pub async fn get_base_cv(pool: &SqlitePool) -> AppResult<Option<CvDocument>> {
@@ -574,4 +600,212 @@ fn infer_job_meta(jd: &str) -> (Option<String>, Option<String>) {
             }
         });
     (first_line, None)
+}
+
+// =========================================================================
+// Flat JD / CV Entries CRUD
+// =========================================================================
+
+fn normalize_opt_text(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn row_to_cv_entry(row: sqlx::sqlite::SqliteRow) -> AppResult<CvEntry> {
+    let doc_json: String = row.get("document_json");
+    let document = parse_cv_json_lossless(&doc_json)?;
+    let ats_report_json: Option<String> = row.get("ats_report_json");
+    let ats_report = ats_report_json.and_then(|raw| serde_json::from_str::<AtsReport>(&raw).ok());
+
+    Ok(CvEntry {
+        id: row.get("id"),
+        title: row.get("title"),
+        company: row.get("company"),
+        icon: row.get("icon"),
+        job_description: row.get("job_description"),
+        contact_info: row.get("contact_info"),
+        document,
+        ats_report,
+        created_at: row.get("created_at"),
+        updated_at: row.get("updated_at"),
+    })
+}
+
+pub async fn list_cv_entries(pool: &SqlitePool) -> AppResult<Vec<CvEntry>> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, title, company, icon, job_description, contact_info,
+               document_json, ats_report_json, created_at, updated_at
+        FROM cv_entries
+        ORDER BY updated_at DESC, created_at DESC
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let mut entries = Vec::with_capacity(rows.len());
+    for row in rows {
+        entries.push(row_to_cv_entry(row)?);
+    }
+    Ok(entries)
+}
+
+pub async fn get_cv_entry(pool: &SqlitePool, id: &str) -> AppResult<Option<CvEntry>> {
+    let row = sqlx::query(
+        r#"
+        SELECT id, title, company, icon, job_description, contact_info,
+               document_json, ats_report_json, created_at, updated_at
+        FROM cv_entries
+        WHERE id = ?1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+
+    row.map(row_to_cv_entry).transpose()
+}
+
+pub async fn create_cv_entry(
+    pool: &SqlitePool,
+    req: &CreateCvEntryRequest,
+    document: &CvDocument,
+    ats_report: Option<&AtsReport>,
+) -> AppResult<CvEntry> {
+    let id = Uuid::new_v4().to_string();
+    let title = req.title.trim();
+    let company = req.company.as_deref().and_then(normalize_opt_text);
+    let icon = req
+        .icon
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("file-text");
+    let job_description = req.job_description.as_deref().unwrap_or("");
+    let contact_info = req.contact_info.as_deref().and_then(normalize_opt_text);
+    let document_json = serde_json::to_string(document)?;
+    let ats_report_json = ats_report.map(serde_json::to_string).transpose()?;
+
+    sqlx::query(
+        r#"
+        INSERT INTO cv_entries (
+            id, title, company, icon, job_description, contact_info,
+            document_json, ats_report_json, created_at, updated_at
+        )
+        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'), datetime('now'))
+        "#,
+    )
+    .bind(&id)
+    .bind(title)
+    .bind(company)
+    .bind(icon)
+    .bind(job_description)
+    .bind(contact_info)
+    .bind(document_json)
+    .bind(ats_report_json)
+    .execute(pool)
+    .await?;
+
+    get_cv_entry(pool, &id)
+        .await?
+        .ok_or_else(|| AppError::Internal(anyhow::anyhow!("Inserted CV entry '{id}' missing")))
+}
+
+pub async fn update_cv_entry(
+    pool: &SqlitePool,
+    id: &str,
+    req: &UpdateCvEntryRequest,
+) -> AppResult<Option<CvEntry>> {
+    let Some(existing) = get_cv_entry(pool, id).await? else {
+        return Ok(None);
+    };
+
+    let title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&existing.title)
+        .to_string();
+    let company = match &req.company {
+        Some(c) => normalize_opt_text(c),
+        None => existing.company,
+    };
+    let icon = req
+        .icon
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&existing.icon)
+        .to_string();
+    let job_description = req
+        .job_description
+        .as_deref()
+        .unwrap_or(&existing.job_description)
+        .to_string();
+    let contact_info = match &req.contact_info {
+        Some(c) => normalize_opt_text(c),
+        None => existing.contact_info,
+    };
+    let document = req.document.clone().unwrap_or(existing.document);
+
+    let ats_report = if let Some(report) = &req.ats_report {
+        Some(report.clone())
+    } else if req.document.is_some() || req.job_description.is_some() {
+        if !job_description.trim().is_empty() {
+            Some(ats::score_cv(&document, &job_description))
+        } else if req.job_description.is_some() {
+            None
+        } else {
+            existing.ats_report
+        }
+    } else {
+        existing.ats_report
+    };
+
+    let document_json = serde_json::to_string(&document)?;
+    let ats_report_json = ats_report.as_ref().map(serde_json::to_string).transpose()?;
+
+    let res = sqlx::query(
+        r#"
+        UPDATE cv_entries
+        SET title = ?2,
+            company = ?3,
+            icon = ?4,
+            job_description = ?5,
+            contact_info = ?6,
+            document_json = ?7,
+            ats_report_json = ?8,
+            updated_at = datetime('now')
+        WHERE id = ?1
+        "#,
+    )
+    .bind(id)
+    .bind(title)
+    .bind(company)
+    .bind(icon)
+    .bind(job_description)
+    .bind(contact_info)
+    .bind(document_json)
+    .bind(ats_report_json)
+    .execute(pool)
+    .await?;
+
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+
+    get_cv_entry(pool, id).await
+}
+
+pub async fn delete_cv_entry(pool: &SqlitePool, id: &str) -> AppResult<bool> {
+    let res = sqlx::query("DELETE FROM cv_entries WHERE id = ?1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(res.rows_affected() > 0)
 }

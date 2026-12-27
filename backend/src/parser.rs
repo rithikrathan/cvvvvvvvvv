@@ -78,6 +78,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                         meta: NodeMeta::default(),
                         source: DataSource::Base,
                         included: true,
+                        page_break_before: false,
                         children: Vec::new(),
                     }];
                 }
@@ -100,6 +101,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                         meta: NodeMeta::default(),
                         source: DataSource::Base,
                         included: true,
+                        page_break_before: false,
                         children: Vec::new(),
                     });
                 }
@@ -122,6 +124,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                         meta: NodeMeta::default(),
                         source: DataSource::Base,
                         included: true,
+                        page_break_before: false,
                         children: Vec::new(),
                     });
                 }
@@ -153,6 +156,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                         },
                         source: DataSource::Base,
                         included: true,
+                        page_break_before: false,
                         children: Vec::new(),
                     });
                 }
@@ -188,6 +192,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                         },
                         source: DataSource::Base,
                         included: true,
+                        page_break_before: false,
                         children: Vec::new(),
                     });
                 }
@@ -210,6 +215,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                                 meta: NodeMeta::default(),
                                 source: DataSource::Base,
                                 included: true,
+                                page_break_before: false,
                                 children: Vec::new(),
                             })
                             .collect()
@@ -240,6 +246,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                         },
                         source: DataSource::Base,
                         included: true,
+                        page_break_before: false,
                         children,
                     });
                 }
@@ -269,6 +276,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                         },
                         source: DataSource::Base,
                         included: true,
+                        page_break_before: false,
                         children: Vec::new(),
                     });
                 }
@@ -299,6 +307,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                         },
                         source: DataSource::Base,
                         included: true,
+                        page_break_before: false,
                         children: Vec::new(),
                     });
                 }
@@ -321,6 +330,7 @@ pub fn parse_raw_cv(raw_text: &str) -> AppResult<CvDocument> {
                     meta: NodeMeta::default(),
                     source: DataSource::Base,
                     included: true,
+                    page_break_before: false,
                     children: Vec::new(),
                 });
             }

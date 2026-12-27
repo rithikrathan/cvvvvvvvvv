@@ -11,4 +11,4 @@ export type CvNode = { id: string, kind: NodeKind, label: string | null,
 /**
  * Inline Markdown (**bold**, *italic*, `code`, [label](url)).
  */
-text: string, meta: NodeMeta, source: DataSource, included: boolean, children: Array<CvNode>, };
+text: string, meta: NodeMeta, source: DataSource, included: boolean, page_break_before?: boolean, children: Array<CvNode>, };
